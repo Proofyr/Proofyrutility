@@ -29,8 +29,9 @@
 
 	handle {
 		header Cache-Control "no-cache"
-		# the browser talks to the Elysium RPC and verifies the arbiter (Phala gateway) directly
-		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://rpc.elysium.kinetiq.xyz https://*.phala.network; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+		# the browser talks to the Elysium RPC and verifies the arbiter (Phala gateway) directly; WalletConnect
+		# needs its relay and its Verify frame (the domain check wallets show), nothing else of Reown's
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://rpc.elysium.kinetiq.xyz https://*.phala.network wss://relay.walletconnect.org wss://relay.walletconnect.com https://verify.walletconnect.org https://verify.walletconnect.com; frame-src https://verify.walletconnect.org https://verify.walletconnect.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 		root * /srv/site
 		# prerendered pages live at <route>/index.html; any other path gets the app shell, whose router
 		# shows the page or a 404

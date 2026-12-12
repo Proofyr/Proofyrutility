@@ -1472,56 +1472,6 @@ textarea.input {
   color: #bdf5e0;
 }
 
-/* modal */
-.scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  background: rgba(0, 0, 0, 0.78);
-  backdrop-filter: blur(6px);
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-}
-.modal {
-  width: min(34rem, 100%);
-  max-height: calc(100vh - 2rem);
-  overflow: auto;
-  background: var(--deep);
-  border: 1px solid var(--rim-2);
-  padding: 1.75rem;
-  box-shadow: 0 40px 120px rgba(0, 0, 0, 0.5);
-}
-.modal h2 {
-  font-size: var(--t-xl);
-}
-.wallet-list {
-  display: grid;
-  gap: 0.5rem;
-  margin-top: 1.25rem;
-}
-.wallet-opt {
-  display: flex;
-  align-items: center;
-  gap: 0.9rem;
-  width: 100%;
-  background: var(--abyss);
-  border: 1px solid var(--rim);
-  color: var(--fog);
-  font: 600 var(--t-md) / 1 var(--sans);
-  padding: 0.85rem 1rem;
-  cursor: pointer;
-  text-align: left;
-}
-.wallet-opt:hover {
-  border-color: var(--seal);
-}
-.wallet-opt img {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-}
-
 /* plain-language transaction preview */
 .preview {
   display: grid;

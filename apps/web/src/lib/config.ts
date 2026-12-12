@@ -1,6 +1,9 @@
 import { defineChain, type Address } from 'viem';
 
 export const BRAND = 'Proofyr';
+export const SITE_ORIGIN = 'https://proofyr.com';
+/** Reown (WalletConnect) Cloud project id. Public by design: it identifies the app to the relay, it is not a secret. */
+export const WALLETCONNECT_PROJECT_ID = '4d840eb10a0005206b4f293113ac78f1';
 export const API = '/api';
 export const RPC_URL = 'https://rpc.elysium.kinetiq.xyz';
 export const EXPLORER = 'https://elysium.kinetiq.xyz';

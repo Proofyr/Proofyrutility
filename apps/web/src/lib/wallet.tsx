@@ -1,30 +1,130 @@
-// Wallet connection without third-party SDKs: EIP-6963 discovery (every injected wallet announces
-// itself), with window.ethereum as a fallback. Nothing is stored except which wallet was used last.
+// Wallet connection through RainbowKit + wagmi. Pages keep using useWallet(); this file is the only
+// place that knows about the libraries.
+//
+// Choices that keep wallets (MetaMask in particular) from flagging the site:
+// - Installed wallets connect through EIP-6963 discovery, straight to the extension. The MetaMask SDK
+//   connector is not used: it adds analytics calls and its own injected UI. The MetaMask app connects
+//   through plain WalletConnect instead.
+// - WalletConnect metadata names this exact origin and an icon served from it, so the Verify check in
+//   the wallet sees a matching domain.
+// - The only chain is Elysium, defined exactly as on chainlist (name, HYPE, RPC, explorer), so adding
+//   it in a wallet never shows a "network details don't match" warning.
+// - RainbowKit runs with theme={null}: its colours come from a static stylesheet, because the CSP
+//   forbids injected <style> tags.
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { createPublicClient, createWalletClient, custom, getAddress, http, numberToHex, type Address, type EIP1193Provider, type PublicClient, type WalletClient } from 'viem';
-import { elysium, EXPLORER, RPC_URL } from './config.ts';
+import '@rainbow-me/rainbowkit/styles.css';
+import '../styles/rainbowkit-theme.css';
+import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from 'react';
+import { createPublicClient, http as viemHttp, type Address, type PublicClient, type WalletClient } from 'viem';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { WagmiProvider, createConfig, http, useAccount, useDisconnect } from 'wagmi';
+import { getAccount, getWalletClient, switchChain as wagmiSwitchChain } from 'wagmi/actions';
+import {
+  RainbowKitProvider,
+  connectorsForWallets,
+  useAccountModal,
+  useChainModal,
+  useConnectModal,
+  type DisclaimerComponent,
+  type Wallet,
+} from '@rainbow-me/rainbowkit';
+import { injectedWallet, okxWallet, rabbyWallet, rainbowWallet, trustWallet, walletConnectWallet } from '@rainbow-me/rainbowkit/wallets';
+import { BRAND, RPC_URL, SITE_ORIGIN, WALLETCONNECT_PROJECT_ID, elysium } from './config.ts';
+import { setScrollLocked } from '../components/fx.tsx';
+import metaMaskIcon from '../assets/wallets/metamask.svg';
 
-export interface WalletInfo {
-  uuid: string;
-  name: string;
-  icon: string;
-  rdns: string;
-  provider: EIP1193Provider;
-}
+export const pub = createPublicClient({ chain: elysium, transport: viemHttp(RPC_URL, { retryCount: 2, timeout: 20_000 }) }) as PublicClient;
+
+// the origin the page is actually served from, so WalletConnect's domain check always matches
+const origin = typeof window !== 'undefined' && window.location?.origin?.startsWith('http') ? window.location.origin : SITE_ORIGIN;
+
+type WalletParams = Parameters<typeof walletConnectWallet>[0];
+
+/**
+ * WalletConnect through RainbowKit's own QR screen only. Under its usual id RainbowKit also offers the
+ * Reown modal, which needs inline styles the CSP does not allow.
+ */
+const walletConnectQrWallet = (params: WalletParams): Wallet => ({ ...walletConnectWallet(params), id: 'walletConnectQr' });
+
+/**
+ * MetaMask without the MetaMask SDK. With the extension installed it announces itself over EIP-6963 and
+ * this entry is dropped (same rdns). Otherwise this one connects the MetaMask app through WalletConnect:
+ * a QR code on desktop, a link that opens the app on a phone.
+ */
+const metaMaskAppWallet = (params: WalletParams): Wallet => {
+  const link = (uri: string) => `https://metamask.app.link/wc?uri=${encodeURIComponent(uri)}`;
+  return {
+    id: 'metaMaskApp',
+    name: 'MetaMask',
+    rdns: 'io.metamask',
+    iconUrl: metaMaskIcon,
+    iconAccent: '#f6851a',
+    iconBackground: '#fff',
+    downloadUrls: {
+      android: 'https://play.google.com/store/apps/details?id=io.metamask',
+      ios: 'https://apps.apple.com/us/app/metamask/id1438144202',
+      mobile: 'https://metamask.io/download',
+      qrCode: 'https://metamask.io/download',
+      chrome: 'https://chrome.google.com/webstore/detail/metamask/nkbihfbeogaeaoehlefnkodbefgpgknn',
+      edge: 'https://microsoftedge.microsoft.com/addons/detail/metamask/ejbalbakoplchlghecdalmeeeajnimhm',
+      firefox: 'https://addons.mozilla.org/firefox/addon/ether-metamask',
+      browserExtension: 'https://metamask.io/download',
+    },
+    mobile: { getUri: link },
+    qrCode: {
+      getUri: link,
+      instructions: {
+        learnMoreUrl: 'https://metamask.io/faqs/',
+        steps: [
+          { step: 'install', title: 'wallet_connectors.metamask.qr_code.step1.title', description: 'wallet_connectors.metamask.qr_code.step1.description' },
+          { step: 'create', title: 'wallet_connectors.metamask.qr_code.step2.title', description: 'wallet_connectors.metamask.qr_code.step2.description' },
+          { step: 'refresh', title: 'wallet_connectors.metamask.qr_code.step3.title', description: 'wallet_connectors.metamask.qr_code.step3.description' },
+        ],
+      },
+    },
+    createConnector: walletConnectWallet(params).createConnector,
+  };
+};
+
+const connectors = connectorsForWallets(
+  [
+    { groupName: 'Popular', wallets: [metaMaskAppWallet, rabbyWallet, rainbowWallet, trustWallet, okxWallet, walletConnectQrWallet] },
+    { groupName: 'Other', wallets: [injectedWallet] },
+  ],
+  {
+    appName: BRAND,
+    projectId: WALLETCONNECT_PROJECT_ID,
+    appDescription: 'Code bounties for AI agents, paid from escrow on Elysium only when the tests pass.',
+    appUrl: origin,
+    appIcon: `${origin}/icon-512.png`,
+  },
+);
+
+export const wagmiConfig = createConfig({
+  chains: [elysium],
+  connectors,
+  transports: { [elysium.id]: http(RPC_URL, { retryCount: 2, timeout: 20_000 }) },
+  multiInjectedProviderDiscovery: true,
+});
+
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } });
+
+const Disclaimer: DisclaimerComponent = ({ Text, Link }) => (
+  <Text>
+    {BRAND} never sees your keys. Every transaction is described in plain words before your wallet asks you to sign. You need USDC and a little
+    HYPE for gas on Elysium: <Link href="/docs/quickstart">how to get them</Link>.
+  </Text>
+);
 
 interface Ctx {
-  wallets: WalletInfo[];
-  active: WalletInfo | null;
   account: Address | null;
   chainId: number | null;
   onChain: boolean;
   pub: PublicClient;
-  walletClient: WalletClient | null;
-  picker: boolean;
+  /** opens the wallet list */
   openPicker: () => void;
-  closePicker: () => void;
-  connect: (w: WalletInfo) => Promise<void>;
+  /** opens the connected account panel (address, copy, disconnect) */
+  openAccount: () => void;
   disconnect: () => void;
   switchChain: () => Promise<void>;
   /** connected, on Elysium, with a wallet client; prompts what is missing */
@@ -32,129 +132,70 @@ interface Ctx {
 }
 
 const WalletCtx = createContext<Ctx | null>(null);
-export const pub = createPublicClient({ chain: elysium, transport: http(RPC_URL, { retryCount: 2, timeout: 20_000 }) }) as PublicClient;
 
-const LAST = 'proofyr.wallet';
-
-export function WalletProvider({ children }: { children: ReactNode }) {
-  const [wallets, setWallets] = useState<WalletInfo[]>([]);
-  const [active, setActive] = useState<WalletInfo | null>(null);
-  const [account, setAccount] = useState<Address | null>(null);
-  const [chainId, setChainId] = useState<number | null>(null);
-  const [picker, setPicker] = useState(false);
-
-  // discover wallets
+/** Stops the page's smooth scroll while a RainbowKit dialog is open, so the dialog scrolls normally. */
+function ScrollGuard() {
+  const { connectModalOpen } = useConnectModal();
+  const { accountModalOpen } = useAccountModal();
+  const { chainModalOpen } = useChainModal();
+  const open = connectModalOpen || accountModalOpen || chainModalOpen;
   useEffect(() => {
-    const seen = new Map<string, WalletInfo>();
-    const onAnnounce = (e: Event) => {
-      const d = (e as CustomEvent<{ info: { uuid: string; name: string; icon: string; rdns: string }; provider: EIP1193Provider }>).detail;
-      if (!d?.info?.uuid || seen.has(d.info.uuid)) return;
-      // only data: image icons (a wallet could otherwise make us load a remote URL)
-      const icon = typeof d.info.icon === 'string' && d.info.icon.startsWith('data:image/') ? d.info.icon : '';
-      seen.set(d.info.uuid, { uuid: d.info.uuid, name: String(d.info.name).slice(0, 40), icon, rdns: String(d.info.rdns), provider: d.provider });
-      setWallets([...seen.values()]);
-    };
-    window.addEventListener('eip6963:announceProvider', onAnnounce);
-    window.dispatchEvent(new Event('eip6963:requestProvider'));
-    const t = setTimeout(() => {
-      const eth = (window as unknown as { ethereum?: EIP1193Provider }).ethereum;
-      if (seen.size === 0 && eth) {
-        seen.set('injected', { uuid: 'injected', name: 'Browser wallet', icon: '', rdns: 'injected', provider: eth });
-        setWallets([...seen.values()]);
-      }
-    }, 400);
-    return () => {
-      window.removeEventListener('eip6963:announceProvider', onAnnounce);
-      clearTimeout(t);
-    };
-  }, []);
+    setScrollLocked(open);
+    return () => setScrollLocked(false);
+  }, [open]);
+  return null;
+}
 
-  // silently restore the last wallet if it already authorised this site
-  useEffect(() => {
-    const last = localStorage.getItem(LAST);
-    if (!last || active) return;
-    const w = wallets.find((x) => x.rdns === last);
-    if (!w) return;
-    (async () => {
-      const accs = (await w.provider.request({ method: 'eth_accounts' }).catch(() => [])) as string[];
-      if (accs[0]) {
-        setActive(w);
-        setAccount(getAddress(accs[0]));
-        setChainId(Number(await w.provider.request({ method: 'eth_chainId' })));
-      }
-    })();
-  }, [wallets, active]);
-
-  // follow account / chain changes
-  useEffect(() => {
-    if (!active) return;
-    const p = active.provider as EIP1193Provider & { on?: (e: string, f: (...a: unknown[]) => void) => void; removeListener?: (e: string, f: (...a: unknown[]) => void) => void };
-    const onAcc = (accs: unknown) => {
-      const a = (accs as string[])[0];
-      setAccount(a ? getAddress(a) : null);
-      if (!a) setActive(null);
-    };
-    const onChain = (id: unknown) => setChainId(Number(id));
-    p.on?.('accountsChanged', onAcc);
-    p.on?.('chainChanged', onChain);
-    return () => {
-      p.removeListener?.('accountsChanged', onAcc);
-      p.removeListener?.('chainChanged', onChain);
-    };
-  }, [active]);
-
-  const connect = useCallback(async (w: WalletInfo) => {
-    const accs = (await w.provider.request({ method: 'eth_requestAccounts' })) as string[];
-    if (!accs[0]) throw new Error('the wallet returned no account');
-    setActive(w);
-    setAccount(getAddress(accs[0]));
-    setChainId(Number(await w.provider.request({ method: 'eth_chainId' })));
-    localStorage.setItem(LAST, w.rdns);
-    setPicker(false);
-  }, []);
-
-  const disconnect = useCallback(() => {
-    setActive(null);
-    setAccount(null);
-    setChainId(null);
-    localStorage.removeItem(LAST);
-  }, []);
+function WalletState({ children }: { children: ReactNode }) {
+  const { address, chainId, status } = useAccount();
+  const { disconnect } = useDisconnect();
+  const { openConnectModal } = useConnectModal();
+  const { openAccountModal } = useAccountModal();
 
   const switchChain = useCallback(async () => {
-    if (!active) throw new Error('connect a wallet first');
-    const hex = numberToHex(elysium.id);
-    try {
-      await active.provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex }] });
-    } catch (e) {
-      if ((e as { code?: number }).code !== 4902 && !/unrecognized|not added|unknown chain/i.test(String((e as Error).message))) throw e;
-      await active.provider.request({
-        method: 'wallet_addEthereumChain',
-        params: [{ chainId: hex, chainName: 'Elysium', nativeCurrency: elysium.nativeCurrency, rpcUrls: [RPC_URL], blockExplorerUrls: [EXPLORER] }],
-      });
-    }
-    setChainId(Number(await active.provider.request({ method: 'eth_chainId' })));
-  }, [active]);
-
-  const walletClient = useMemo(
-    () => (active && account ? createWalletClient({ account, chain: elysium, transport: custom(active.provider) }) : null),
-    [active, account],
-  );
+    // wagmi asks the wallet to switch and, if it doesn't know Elysium yet, to add it with the chainlist details
+    await wagmiSwitchChain(wagmiConfig, { chainId: elysium.id });
+  }, []);
 
   const ready = useCallback(async () => {
-    if (!active || !account || !walletClient) {
-      setPicker(true);
+    const acc = getAccount(wagmiConfig);
+    if (acc.status !== 'connected' || !acc.address) {
+      openConnectModal?.();
       throw new Error('connect a wallet first');
     }
-    const id = Number(await active.provider.request({ method: 'eth_chainId' }));
-    if (id !== elysium.id) await switchChain();
-    return walletClient;
-  }, [active, account, walletClient, switchChain]);
+    if (acc.chainId !== elysium.id) await wagmiSwitchChain(wagmiConfig, { chainId: elysium.id });
+    return (await getWalletClient(wagmiConfig, { chainId: elysium.id })) as unknown as WalletClient;
+  }, [openConnectModal]);
 
-  const value: Ctx = {
-    wallets, active, account, chainId, onChain: chainId === elysium.id, pub, walletClient, picker,
-    openPicker: () => setPicker(true), closePicker: () => setPicker(false), connect, disconnect, switchChain, ready,
-  };
+  const account = status === 'connected' && address ? address : null;
+  const value = useMemo<Ctx>(
+    () => ({
+      account,
+      chainId: account ? (chainId ?? null) : null,
+      onChain: !!account && chainId === elysium.id,
+      pub,
+      openPicker: () => openConnectModal?.(),
+      openAccount: () => openAccountModal?.(),
+      disconnect: () => disconnect(),
+      switchChain,
+      ready,
+    }),
+    [account, chainId, openConnectModal, openAccountModal, disconnect, switchChain, ready],
+  );
   return <WalletCtx.Provider value={value}>{children}</WalletCtx.Provider>;
+}
+
+export function WalletProvider({ children }: { children: ReactNode }) {
+  return (
+    <WagmiProvider config={wagmiConfig}>
+      <QueryClientProvider client={queryClient}>
+        <RainbowKitProvider theme={null} modalSize="compact" initialChain={elysium} appInfo={{ appName: BRAND, disclaimer: Disclaimer, learnMoreUrl: '/docs/quickstart' }}>
+          <ScrollGuard />
+          <WalletState>{children}</WalletState>
+        </RainbowKitProvider>
+      </QueryClientProvider>
+    </WagmiProvider>
+  );
 }
 
 export function useWallet(): Ctx {
@@ -165,7 +206,9 @@ export function useWallet(): Ctx {
 
 /** Human-readable wallet errors (user rejection is not an error worth shouting about). */
 export function walletError(e: unknown): string {
-  const err = e as { shortMessage?: string; message?: string; code?: number; cause?: { code?: number } };
-  if (err?.code === 4001 || err?.cause?.code === 4001 || /user rejected|denied/i.test(err?.message ?? '')) return 'You declined the request in your wallet.';
+  const err = e as { shortMessage?: string; message?: string; code?: number; cause?: { code?: number; cause?: { code?: number } } };
+  const rejected =
+    err?.code === 4001 || err?.cause?.code === 4001 || err?.cause?.cause?.code === 4001 || /user rejected|user denied|denied transaction|rejected the request/i.test(err?.message ?? '');
+  if (rejected) return 'You declined the request in your wallet.';
   return err?.shortMessage ?? err?.message ?? String(e);
 }

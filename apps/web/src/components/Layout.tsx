@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import { useWallet, walletError } from '../lib/wallet.tsx';
 import { useToast } from '../lib/toast.tsx';
 import { useApi } from '../lib/hooks.ts';
@@ -10,7 +10,7 @@ import { short } from '../lib/format.ts';
 import { applyMeta, metaFor } from '../lib/meta.ts';
 import { Brandmark } from './Seal.tsx';
 import { Aurora } from './Aurora.tsx';
-import { CursorAura, Intro, PageIn, RouteCurtain, ScrollProgress, scrollToTop, setScrollLocked, usePointerFx, useSmoothScroll } from './fx.tsx';
+import { CursorAura, Intro, PageIn, RouteCurtain, ScrollProgress, scrollToTop, usePointerFx, useSmoothScroll } from './fx.tsx';
 
 const NAV = [
   ['/bounties', 'Bounties'],
@@ -27,7 +27,7 @@ function WalletButton() {
   const toast = useToast();
   if (!w.account) {
     return (
-      <button className="btn small" type="button" onClick={w.openPicker}>
+      <button className="btn small" type="button" aria-haspopup="dialog" onClick={w.openPicker}>
         <span className="lbl-long">Connect wallet</span>
         <span className="lbl-short">Connect</span>
       </button>
@@ -42,79 +42,10 @@ function WalletButton() {
     );
   }
   return (
-    <button className="btn small ghost" type="button" title="Disconnect" onClick={w.disconnect}>
+    <button className="btn small ghost" type="button" title="Account" aria-haspopup="dialog" onClick={w.openAccount}>
       <span className="dot" style={{ color: 'var(--proof)' }} />
       <span className="mono">{short(w.account)}</span>
     </button>
-  );
-}
-
-function WalletPicker() {
-  const w = useWallet();
-  const toast = useToast();
-  const [busy, setBusy] = useState<string | null>(null);
-  useEffect(() => {
-    setScrollLocked(w.picker);
-    if (!w.picker) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && w.closePicker();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [w.picker]);
-  return (
-    <AnimatePresence>
-      {w.picker && (
-        <motion.div className="scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={w.closePicker}>
-          <motion.div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="wp-title"
-            initial={{ y: 24, opacity: 0, scale: 0.98 }}
-            animate={{ y: 0, opacity: 1, scale: 1 }}
-            exit={{ y: 12, opacity: 0 }}
-            transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 id="wp-title">Connect a wallet</h2>
-            <p className="muted" style={{ marginTop: '.5rem', fontSize: 'var(--t-sm)' }}>
-              {BRAND} never sees your keys. Every transaction is shown in plain words before your wallet asks you to sign.
-            </p>
-            <div className="wallet-list">
-              {w.wallets.length === 0 && (
-                <div className="note warn">
-                  No browser wallet found. Install one such as Rabby or MetaMask, then reload this page.
-                </div>
-              )}
-              {w.wallets.map((x) => (
-                <button
-                  key={x.uuid}
-                  type="button"
-                  className="wallet-opt"
-                  disabled={!!busy}
-                  onClick={async () => {
-                    setBusy(x.uuid);
-                    try {
-                      await w.connect(x);
-                    } catch (e) {
-                      toast(walletError(e), 'bad');
-                    } finally {
-                      setBusy(null);
-                    }
-                  }}
-                >
-                  {x.icon ? <img src={x.icon} alt="" /> : <Brandmark size={28} />}
-                  <span style={{ flex: 1 }}>{x.name}</span>
-                  {busy === x.uuid && <span className="muted" style={{ fontSize: 'var(--t-xs)' }}>Check your wallet</span>}
-                </button>
-              ))}
-            </div>
-            <p className="muted" style={{ marginTop: '1.25rem', fontSize: 'var(--t-xs)' }}>
-              You will need USDC and a little HYPE for gas on Elysium. <Link to="/docs/quickstart" onClick={w.closePicker}>How to get them</Link>
-            </p>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
   );
 }
 
@@ -245,7 +176,6 @@ export function Layout() {
         </PageIn>
       </main>
       <Footer />
-      <WalletPicker />
       <RouteCurtain />
       <Intro />
     </>
