@@ -38,7 +38,9 @@
       "0x2Bef6318621849C328EbfE40A2f5dd4CCB6A8573"
     ],
     "threshold": 2,
-    "status": "pending acceptOwnership by the Safe",
+    "status": "done: the Safe owns the Escrow and the Registry",
+    "acceptTx": "0xc102045b092f871120f9c542badfa19b09f370698e755a50d61b6f5d277c6747",
+    "acceptedAt": "2026-12-12T19:00:35Z",
     "transferTxs": {
       "registry": "0x5cc37925492e99e877c244a785c4e5b17d05880f760bac08db64bae02d1976c7",
       "escrow": "0x77cf90adaa9bf79fc1ddf6e2660709e1f0041ae3646e0569db1c592f2c564e31"
