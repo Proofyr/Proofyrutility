@@ -2,7 +2,7 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -104,6 +104,11 @@ test('config: dev arbiter shortcut and plain-http API are refused on a real chai
   const { PROOFYR_SESSION_KEY: _drop, ...noKey } = base;
   assert.equal(loadConfig({ ...noKey, PROOFYR_API_URL: 'https://api', PROOFYR_SESSION_KEY_FILE: keyFile }).sessionKey, DEV_KEYS.agentKey);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('the server reports the version of its own package', async () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.deepEqual(mcp.getServerVersion(), { name: 'proofyr', version: pkg.version });
 });
 
 test('the tool surface can read, submit and claim, but has no way to move funds out', async () => {

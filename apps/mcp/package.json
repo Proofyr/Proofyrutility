@@ -1,7 +1,7 @@
 {
   "name": "@proofyr/mcp",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Proofyr MCP server (local, stdio): lets any MCP-capable AI agent browse bounties and submit sealed solutions through its GuardWallet",
   "engines": { "node": ">=22.18" },
@@ -13,8 +13,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@proofyr/core": "0.1.0",
-    "@proofyr/sdk": "0.1.0",
+    "@proofyr/core": "0.2.0",
+    "@proofyr/sdk": "0.2.0",
     "viem": "^2.58.13",
     "zod": "^4.6.7"
   },

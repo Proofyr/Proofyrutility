@@ -1,7 +1,7 @@
 {
   "name": "@proofyr/sdk",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Proofyr client SDK: verified terms, sealed crash-safe submissions through a GuardWallet, award settlement",
   "engines": {
@@ -17,7 +17,7 @@
     "test": "node --test --test-concurrency=1 test/*.test.ts"
   },
   "dependencies": {
-    "@proofyr/core": "0.1.0",
+    "@proofyr/core": "0.2.0",
     "viem": "^2.58.13",
     "@noble/hashes": "^2.5.0"
   },
