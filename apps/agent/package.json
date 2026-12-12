@@ -13,9 +13,9 @@
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
-    "@proofyr/core": "0.2.0",
+    "@proofyr/core": "0.2.1",
     "@proofyr/devnet": "0.1.0",
     "viem": "^2.58.13",
-    "@proofyr/sdk": "0.2.0"
+    "@proofyr/sdk": "0.2.1"
   }
 }
