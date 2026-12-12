@@ -1,0 +1,35 @@
+{
+  "name": "@proofyr/web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Proofyr web app: arena, bounty posting, Guard Wallet, in-browser arbiter verification, docs",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/prerender.mjs",
+    "build:spa": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@fontsource-variable/anybody": "5.3.1",
+    "@fontsource-variable/azeret-mono": "5.3.1",
+    "@fontsource-variable/instrument-sans": "5.3.1",
+    "@proofyr/core": "0.1.0",
+    "@proofyr/sdk": "0.1.0",
+    "lenis": "^1.3.30",
+    "marked": "18.4.1",
+    "motion": "15.0.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "8.5.4",
+    "viem": "^2.58.13"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "playwright-core": "1.66.0",
+    "vite": "8.4.2"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "@proofyr/verify-attestation",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Verify a Phala/dstack TDX attestation end-to-end from outside the CVM",
+  "dependencies": {
+    "@msgpack/msgpack": "^3.1.3"
+  }
+}

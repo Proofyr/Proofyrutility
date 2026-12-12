@@ -1,0 +1,137 @@
+# Proofyr staging on the dedicated VPS: the whole backend on a private chain.
+# The arbiter runs in DEV mode here (no TEE on a VPS); production runs it on Phala.
+# Public: only Caddy (80/443) serving the API under /api and a static status page.
+# The chain and the arbiter stay on the private network.
+#
+#   cd /opt/proofyr/src && docker compose -f deploy/staging/docker-compose.yml --env-file /opt/proofyr/staging/secrets.env up -d --build
+name: proofyr-staging
+
+x-node: &node
+  image: proofyr-node:staging
+  restart: unless-stopped
+  networks: [proofyr]
+  volumes:
+    - shared:/shared:ro
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  chain:
+    image: ghcr.io/foundry-rs/foundry:stable
+    entrypoint: ["anvil", "--host", "0.0.0.0", "--chain-id", "31337", "--state", "/data/anvil-state.json", "--block-time", "2"]
+    user: root
+    restart: unless-stopped
+    networks: [proofyr]
+    volumes: [chain:/data]
+    healthcheck:
+      test: ["CMD", "cast", "block-number", "--rpc-url", "http://127.0.0.1:8545"]
+      interval: 5s
+      retries: 30
+    deploy: { resources: { limits: { cpus: "1", memory: 1g } } }
+
+  setup:
+    <<: *node
+    build: { context: ../.., dockerfile: deploy/node.Dockerfile }
+    restart: "no"
+    user: root
+    command: ["node", "packages/devnet/src/staging-setup.ts"]
+    environment:
+      RPC_URL: http://chain:8545
+      DEV_SEED: ${DEV_SEED:?DEV_SEED missing}
+      OUT_FILE: /shared/staging.env
+      ARTIFACTS_DIR: /app/contracts/out
+    volumes: [shared:/shared]
+    depends_on: { chain: { condition: service_healthy } }
+
+  arbiter:
+    image: proofyr-arbiter:staging
+    build: { context: ../.., dockerfile: apps/arbiter/Dockerfile }
+    restart: unless-stopped
+    networks: [proofyr]
+    entrypoint: ["sh", "-c", "set -a && . /shared/staging.env && exec node src/main.ts"]
+    environment:
+      Proofyr_MODE: dev
+      DEV_SEED: ${DEV_SEED:?DEV_SEED missing}
+      RUNNER: docker
+      RPC_URL: http://chain:8545
+      HOST: 0.0.0.0
+      PORT: "8080"
+      ALLOWED_IMAGES: ${SANDBOX_IMAGE:?SANDBOX_IMAGE missing}
+      WORK_ROOT: /var/proofyr-work
+      DATA_DIR: /data
+      REVEAL_WINDOW_SEC: "600"
+    volumes:
+      - shared:/shared:ro
+      - arbiter-data:/data
+      # sandbox runs are sibling containers on the host engine; the work dir must have the same path
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/proofyr-work:/var/proofyr-work
+    depends_on: { setup: { condition: service_completed_successfully } }
+    deploy: { resources: { limits: { cpus: "1", memory: 1g } } }
+
+  api:
+    <<: *node
+    command: ["sh", "-c", "set -a && . /shared/staging.env && exec node apps/api/src/main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      RPC_URL: http://chain:8545
+      ARBITER_URL: http://arbiter:8080
+      PUBLIC_ORIGIN: https://${SITE_DOMAIN:?SITE_DOMAIN missing}
+      TRUST_PROXY: "1"
+      CONFIRMATIONS: "1"
+      POLL_INTERVAL_MS: "2000"
+      DB_PATH: /data/proofyr.db
+    volumes:
+      - shared:/shared:ro
+      - api-data:/data
+    ports: ["127.0.0.1:8795:3000"]
+    depends_on: { arbiter: { condition: service_started } }
+    deploy: { resources: { limits: { cpus: "1", memory: 1g } } }
+
+  # the only public service: HTTPS for the API and the static status page
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    networks: [proofyr]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?SITE_DOMAIN missing}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./site:/srv/site:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: { api: { condition: service_started } }
+    deploy: { resources: { limits: { cpus: "0.5", memory: 256m } } }
+
+  agent:
+    <<: *node
+    command: ["sh", "-c", "set -a && . /shared/staging.env && exec node apps/agent/src/main.ts"]
+    environment:
+      API_URL: http://api:3000
+      RPC_URL: http://chain:8545
+      AGENT_SESSION_KEY: "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6" # anvil dev key (private chain only)
+      TRUST_DEV_ARBITER: "1"
+      PHALA_AI_API_KEY: ${PHALA_AI_API_KEY:?PHALA_AI_API_KEY missing}
+      STATE_DIR: /data
+      POLL_INTERVAL_MS: "10000"
+      MAX_ATTEMPTS_PER_TASK: "2"
+    volumes:
+      - shared:/shared:ro
+      - agent-data:/data
+    depends_on: { api: { condition: service_started } }
+    deploy: { resources: { limits: { cpus: "0.5", memory: 512m } } }
+
+networks:
+  proofyr: {}
+
+volumes:
+  chain: {}
+  shared: {}
+  arbiter-data: {}
+  api-data: {}
+  agent-data: {}
+  caddy-data: {}
+  caddy-config: {}

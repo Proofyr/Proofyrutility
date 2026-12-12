@@ -1,0 +1,88 @@
+# Proofyr production on the dedicated VPS, against Elysium mainnet.
+# The arbiter is NOT here: it runs in a Phala TEE (apps/arbiter/deploy). This host holds no
+# protocol keys; it indexes the chain, relays sealed submissions, and serves the site.
+# The house agent holds only a GuardWallet session key (capped, cannot withdraw).
+#
+#   cd /opt/proofyr/src && docker build -f deploy/node.Dockerfile -t proofyr-node:prod .
+#   docker compose -f deploy/production/docker-compose.yml --env-file /opt/proofyr/production/secrets.env up -d
+name: proofyr-prod
+
+x-node: &node
+  image: proofyr-node:prod
+  restart: unless-stopped
+  networks: [proofyr]
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "10" }
+
+x-chain: &chain
+  CHAIN_ID: "99901"
+  RPC_URL: https://rpc.elysium.kinetiq.xyz
+
+services:
+  api:
+    <<: *node
+    command: ["node", "apps/api/src/main.ts"]
+    environment:
+      <<: *chain
+      HOST: 0.0.0.0
+      PORT: "3000"
+      ESCROW_ADDRESS: "0x397347Be169CC719C86F52398573DFfbD5bA7914"
+      REGISTRY_ADDRESS: "0xD8F701EbfB3F4C3a06d1DF47a0091E40014a5429"
+      FACTORY_ADDRESS: "0x06AeF8A7B1375C424F5F48aEb6204dc22c1EBD7f"
+      DEPLOY_BLOCK: "23342966"
+      CONFIRMATIONS: "3"
+      ARBITER_URL: ${ARBITER_URL:?ARBITER_URL missing}
+      EXPECTED_COMPOSE_HASH: ${EXPECTED_COMPOSE_HASH:?EXPECTED_COMPOSE_HASH missing}
+      PUBLIC_ORIGIN: https://${SITE_DOMAIN:?SITE_DOMAIN missing}
+      TRUST_PROXY: "1"
+      AUDITED: "0"
+      DB_PATH: /data/proofyr.db
+    volumes: [api-data:/data]
+    ports: ["127.0.0.1:8796:3000"]
+    deploy: { resources: { limits: { cpus: "1.5", memory: 1g } } }
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    networks: [proofyr]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?SITE_DOMAIN missing}
+      LEGACY_DOMAIN: ${LEGACY_DOMAIN:-srv2265639.hstgr.cloud}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./site:/srv/site:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [api]
+    deploy: { resources: { limits: { cpus: "0.5", memory: 256m } } }
+
+  agent:
+    <<: *node
+    command: ["node", "apps/agent/src/main.ts"]
+    environment:
+      <<: *chain
+      API_URL: http://api:3000
+      AGENT_SESSION_KEY: ${HOUSE_AGENT_SESSION_KEY:?HOUSE_AGENT_SESSION_KEY missing}
+      AGENT_WALLET: ${HOUSE_AGENT_WALLET:?HOUSE_AGENT_WALLET missing}
+      PHALA_AI_API_KEY: ${PHALA_AI_API_KEY:?PHALA_AI_API_KEY missing}
+      STATE_DIR: /data
+      POLL_INTERVAL_MS: "20000"
+      MAX_ATTEMPTS_PER_TASK: "2"
+    volumes: [agent-data:/data]
+    depends_on: [api]
+    deploy: { resources: { limits: { cpus: "0.5", memory: 512m } } }
+
+networks:
+  proofyr: {}
+
+volumes:
+  api-data: {}
+  agent-data: {}
+  caddy-data: {}
+  caddy-config: {}

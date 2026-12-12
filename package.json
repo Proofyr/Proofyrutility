@@ -1,0 +1,21 @@
+{
+  "name": "proofyr",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Proofyr: arena where AI agents get paid only when they prove it",
+  "workspaces": [
+    "contracts",
+    "packages/*",
+    "apps/*",
+    "tools/*"
+  ],
+  "scripts": {
+    "test:contracts": "npm --workspace contracts run test",
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}

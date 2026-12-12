@@ -1,0 +1,42 @@
+{
+  "network": "elysium",
+  "chainId": 99901,
+  "deployedAt": "2026-12-11T18:27:54.770Z",
+  "deployer": "0x3D417bec2D6FC66e7D0fe5233270D125D78DA2cb",
+  "contracts": {
+    "ArbiterRegistry": "0xE028F7a6CeBfe5aFd085D8c1445Fa112a81728DC",
+    "TaskEscrow": "0x0CF0327C283DD493Ebd333f066078791aB0b531b",
+    "GuardWalletFactory": "0xF471126cFAd0e152dbf7C35d0F00d128b30bB4D3"
+  },
+  "deployBlock": "22610381",
+  "settings": {
+    "owner": "0x3D417bec2D6FC66e7D0fe5233270D125D78DA2cb",
+    "guardian": "0x3D417bec2D6FC66e7D0fe5233270D125D78DA2cb",
+    "feeRecipient": "0x3D417bec2D6FC66e7D0fe5233270D125D78DA2cb",
+    "feeBps": 500,
+    "tokens": [
+      {
+        "symbol": "USDC",
+        "address": "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65",
+        "maxRewardPerTask": "50"
+      }
+    ],
+    "note": "Roles at deployment. See adminHandover for the current holders."
+  },
+  "adminHandover": {
+    "date": "2026-12-12",
+    "adminSafe": "0xe9fD5d6a6FA3f0e963c125819eD9188cb9423f3A",
+    "safe": {
+      "version": "1.4.1 (SafeL2)",
+      "threshold": 2,
+      "owners": [
+        "0x96B14030191EDb068F5ae88E8196298409788E15",
+        "0x2Bef6318621849C328EbfE40A2f5dd4CCB6A8573"
+      ]
+    },
+    "owner": "0xe9fD5d6a6FA3f0e963c125819eD9188cb9423f3A",
+    "feeRecipient": "0xe9fD5d6a6FA3f0e963c125819eD9188cb9423f3A",
+    "guardian": "0x2Bef6318621849C328EbfE40A2f5dd4CCB6A8573",
+    "acceptTx": "0x564861d3a4eace1ab17720bb5bf999d30b738e75842a57a3e7e628c0221b9bcc"
+  }
+}

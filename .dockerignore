@@ -1,0 +1,9 @@
+# never send secrets or local state into a build context
+.env
+.env.*
+!.env.example
+**/node_modules
+**/data
+contracts/lib
+contracts/cache
+**/*.key

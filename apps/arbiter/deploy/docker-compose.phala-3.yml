@@ -1,0 +1,39 @@
+# Proofyr arbiter on Phala Cloud (Intel TDX CVM) - TEMPLATE.
+#
+# SECURITY: this file is measured. Its content (inside app-compose) is the compose hash
+# that ArbiterRegistry pins and that users verify through attestation. Therefore every
+# security-relevant value is written LITERALLY here, never via ${ENV} interpolation or
+# sealed env vars (those are NOT part of the measurement):
+#   - the arbiter image (by digest)  -> otherwise the code could be swapped silently
+#   - chain id + escrow address      -> what the arbiter judges for
+#   - RPC endpoints                  -> a lying RPC could hide earlier commits
+#   - sandbox image allowlist
+# `deploy/render.mjs` fills the placeholders and refuses anything not pinned.
+services:
+  arbiter:
+    image: docker.io/utilityproject/proofyr-arbiter@sha256:abdcddc0c87c0c9eea56b6cb608168d8f514c359f6a913568c7b6df793bb7f59
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      PROOFYR_MODE: "tee"
+      RUNNER: "docker"
+      CHAIN_ID: "99901"
+      RPC_URL: "https://rpc.elysium.kinetiq.xyz"
+      ESCROW_ADDRESS: "0x397347Be169CC719C86F52398573DFfbD5bA7914"
+      ESCROW_DEPLOY_BLOCK: "23342966"
+      ALLOWED_IMAGES: "node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070,docker.io/utilityproject/proofyr-sandbox-foundry@sha256:070fd1c74ffa272010863a9f212ae4b35de822d062bc6089533aa616998e0bd3"
+      REVEAL_WINDOW_SEC: "21600"
+      # tdx.small = 1 vCPU / 2 GB: refuse tasks this machine cannot run fairly
+      MAX_SANDBOX_MEMORY_MB: "1536"
+      MAX_SANDBOX_CPUS: "1"
+      # the CVM root filesystem is read-only; this dstack path is writable. Same path inside and
+      # outside the container, because sandbox containers bind-mount workspaces by host path.
+      WORK_ROOT: "/var/volatile/dstack/persistent/proofyr-work"
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/volatile/dstack/persistent/proofyr-work:/var/volatile/dstack/persistent/proofyr-work
+      - arbiter-data:/data
+volumes:
+  arbiter-data:

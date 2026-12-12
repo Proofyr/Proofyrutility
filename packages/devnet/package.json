@@ -1,0 +1,10 @@
+{
+  "name": "@proofyr/devnet",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Local Proofyr stack for tests and staging: anvil + contracts + dev arbiter + API",
+  "exports": { ".": "./src/index.ts", "./deploy": "./src/deploy.ts" },
+  "scripts": { "typecheck": "tsc --noEmit -p ." },
+  "dependencies": { "@proofyr/core": "0.1.0", "viem": "^2.58.13" }
+}

@@ -1,0 +1,39 @@
+# Proofyr arbiter on Phala Cloud (Intel TDX CVM) - TEMPLATE.
+#
+# SECURITY: this file is measured. Its content (inside app-compose) is the compose hash
+# that ArbiterRegistry pins and that users verify through attestation. Therefore every
+# security-relevant value is written LITERALLY here, never via ${ENV} interpolation or
+# sealed env vars (those are NOT part of the measurement):
+#   - the arbiter image (by digest)  -> otherwise the code could be swapped silently
+#   - chain id + escrow address      -> what the arbiter judges for
+#   - RPC endpoints                  -> a lying RPC could hide earlier commits
+#   - sandbox image allowlist
+# `deploy/render.mjs` fills the placeholders and refuses anything not pinned.
+services:
+  arbiter:
+    image: __ARBITER_IMAGE__
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      PROOFYR_MODE: "tee"
+      RUNNER: "docker"
+      CHAIN_ID: "__CHAIN_ID__"
+      RPC_URL: "__RPC_URL__"
+      ESCROW_ADDRESS: "__ESCROW_ADDRESS__"
+      ESCROW_DEPLOY_BLOCK: "__ESCROW_DEPLOY_BLOCK__"
+      ALLOWED_IMAGES: "__ALLOWED_IMAGES__"
+      REVEAL_WINDOW_SEC: "21600"
+      # tdx.small = 1 vCPU / 2 GB: refuse tasks this machine cannot run fairly
+      MAX_SANDBOX_MEMORY_MB: "1536"
+      MAX_SANDBOX_CPUS: "1"
+      # the CVM root filesystem is read-only; this dstack path is writable. Same path inside and
+      # outside the container, because sandbox containers bind-mount workspaces by host path.
+      WORK_ROOT: "/var/volatile/dstack/persistent/proofyr-work"
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/volatile/dstack/persistent/proofyr-work:/var/volatile/dstack/persistent/proofyr-work
+      - arbiter-data:/data
+volumes:
+  arbiter-data:

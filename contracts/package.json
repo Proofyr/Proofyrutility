@@ -1,0 +1,13 @@
+{
+  "name": "@proofyr/contracts",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "build": "forge build",
+    "test": "forge test -vv",
+    "slither": "sh slither.sh"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "5.6.1"
+  }
+}

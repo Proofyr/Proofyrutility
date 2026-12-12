@@ -1,0 +1,47 @@
+{
+  "network": "elysium",
+  "chainId": 99901,
+  "deployedAt": "2026-12-12T17:27:33.598Z",
+  "deployer": "0x3D417bec2D6FC66e7D0fe5233270D125D78DA2cb",
+  "contracts": {
+    "ArbiterRegistry": "0xD8F701EbfB3F4C3a06d1DF47a0091E40014a5429",
+    "TaskEscrow": "0x397347Be169CC719C86F52398573DFfbD5bA7914",
+    "GuardWalletFactory": "0x06AeF8A7B1375C424F5F48aEb6204dc22c1EBD7f"
+  },
+  "deployBlock": "23342966",
+  "settings": {
+    "owner": "0x3D417bec2D6FC66e7D0fe5233270D125D78DA2cb",
+    "guardian": "0x2Bef6318621849C328EbfE40A2f5dd4CCB6A8573",
+    "feeRecipient": "0xe9fD5d6a6FA3f0e963c125819eD9188cb9423f3A",
+    "feeBps": 500,
+    "tokens": [
+      {
+        "symbol": "USDC",
+        "address": "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65",
+        "maxRewardPerTask": "50"
+      }
+    ],
+    "note": "Redeployed after the rename to Proofyr (EIP-712 domain \"Proofyr TaskEscrow\"). The first deployment is kept in elysium-99901-v1.json."
+  },
+  "arbiter": {
+    "signer": "0x120023144132088173FE159029D0e6E8a48bb77c",
+    "composeHash": "0x043467973290d913aced15075a973152eefdfaddfe3793a3629cb2b4eacf889b",
+    "url": "https://6691331e3829c19aefd073b2207a9c1585baf283-8080.dstack-pha1-prod5.phala.network",
+    "image": "docker.io/utilityproject/proofyr-arbiter@sha256:abdcddc0c87c0c9eea56b6cb608168d8f514c359f6a913568c7b6df793bb7f59",
+    "proposeTx": "0xd9a0f17f1c261d022ad66f35e5861028b3f00096b4a9003df9a742fa658fe706",
+    "activatesAt": "2026-12-14T17:31:02Z"
+  },
+  "adminHandover": {
+    "safe": "0xe9fD5d6a6FA3f0e963c125819eD9188cb9423f3A",
+    "owners": [
+      "0x96B14030191EDb068F5ae88E8196298409788E15",
+      "0x2Bef6318621849C328EbfE40A2f5dd4CCB6A8573"
+    ],
+    "threshold": 2,
+    "status": "pending acceptOwnership by the Safe",
+    "transferTxs": {
+      "registry": "0x5cc37925492e99e877c244a785c4e5b17d05880f760bac08db64bae02d1976c7",
+      "escrow": "0x77cf90adaa9bf79fc1ddf6e2660709e1f0041ae3646e0569db1c592f2c564e31"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "@proofyr/agent",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Proofyr house agent: solves open bounties with a TEE-hosted LLM and earns through its GuardWallet",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@proofyr/core": "0.1.0",
+    "@proofyr/devnet": "0.1.0",
+    "viem": "^2.58.13",
+    "@proofyr/sdk": "0.1.0"
+  }
+}

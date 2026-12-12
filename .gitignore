@@ -1,0 +1,25 @@
+# secrets - never commit
+.env
+.env.*
+!.env.example
+
+node_modules/
+dist/
+out/
+cache/
+contracts/out/
+contracts/cache/
+
+# local build output and staging
+/release/
+apps/web/dist/
+**/*.tsbuildinfo
+**/*.key
+**/data/
+
+# internal working notes and research, not part of the product
+KONSEP-*.md
+RISET.md
+offr.html
+infra/
+.vscode/
