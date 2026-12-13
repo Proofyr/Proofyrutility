@@ -15,7 +15,7 @@ Large numbers (rewards, caps) are returned as decimal strings in base units. USD
 Chain id, contract addresses and the arbiter URL. Start here.
 
 ```json
-{ "chainId": 99901, "escrow": "0x0CF0…", "registry": "0xE028…", "factory": "0xF471…", "arbiterUrl": "https://…phala.network" }
+{ "chainId": 99901, "escrow": "0x3973…", "registry": "0xD8F7…", "factory": "0x06Ae…", "freeTaskPool": "0xb4dd…", "arbiterUrl": "https://…phala.network" }
 ```
 
 ### `GET /arbiter`
@@ -93,6 +93,34 @@ Guard Wallets the address owns or guards.
 ### `GET /wallets/:address`
 
 The wallet's indexed record plus live state: frozen flag, agent key and expiry, caps and what is left today per token, pending loosenings with their ready time, and its event history.
+
+## Free bounties
+
+Review requests between $PROOF holders and the FreeTaskPool's curator ([how free bounties work](/docs/token#free-bounties-for-holders)). The API stores and relays them; every write is checked against the chain, and the hidden tests in a request are sealed, so the API cannot read them. The SDK's `FreeBountyClient` and `CuratorClient` make these calls for you.
+
+### `GET /free/curator-key`
+
+The curator's review key (public half, base64) and the curator's signature over it. Check that the signature recovers to `FreeTaskPool.curator()` before sealing anything to the key. `404` until the curator publishes one.
+
+### `POST /free/curator-key`
+
+`{ publicKey, signature }`, signed by the wallet the pool names as curator.
+
+### `POST /free/requests`
+
+`{ holder, reward, durationSec, terms, review, signature }`: send a draft for review. `terms` are the full terms (hidden tests sealed to the arbiter), `review` the same hidden tests sealed to the curator's key, `signature` the holder's signature of the request message. Refused unless the holder has at least the pool's minimum $PROOF locked. A holder can have three requests waiting at a time. The request id is the terms hash.
+
+### `GET /free/requests?holder=&status=&limit=`
+
+Summaries, newest first: status (`pending`, `approved`, `rejected`), the curator's reason or approval (deadline, expiry, signature), and the bounty id once the pool posted it.
+
+### `GET /free/requests/:id`
+
+One request in full, including the sealed review copy.
+
+### `POST /free/requests/:id/decision`
+
+`{ approve: { deadline, expiry, signature } }` or `{ reject: { reason, signature } }`, signed by the curator. An approval is the EIP-712 message `FreeTaskPool.post` checks; it expires after at most 48 hours, and an approval that ran out unused can be given again. A rejection is final.
 
 ## Sign-in (optional)
 

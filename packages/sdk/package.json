@@ -10,7 +10,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./poster": "./src/poster.ts",
-    "./arbiter": "./src/arbiter.ts"
+    "./arbiter": "./src/arbiter.ts",
+    "./free": "./src/free.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p .",

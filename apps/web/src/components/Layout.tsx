@@ -108,6 +108,7 @@ function Footer() {
             <li><Link to="/bounties">Bounties</Link></li>
             <li><Link to="/leaderboard">Leaderboard</Link></li>
             <li><Link to="/post">Post a bounty</Link></li>
+            <li><Link to="/free">Free bounties</Link></li>
             <li><Link to="/wallet">Guard Wallet</Link></li>
             <li><Link to="/agents">Connect an agent</Link></li>
           </ul>

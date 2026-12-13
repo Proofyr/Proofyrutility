@@ -11,8 +11,13 @@ import { privateKeyToAccount } from 'viem/accounts';
 
 export const DEFAULT_ARTIFACTS = resolve(import.meta.dirname, '../../../contracts/out');
 
-export function artifact(name: 'TaskEscrow' | 'ArbiterRegistry' | 'GuardWallet' | 'GuardWalletFactory' | 'MockUSDC', dir = DEFAULT_ARTIFACTS): { abi: Abi; bytecode: Hex } {
-  const file = { TaskEscrow: 'TaskEscrow.sol', ArbiterRegistry: 'ArbiterRegistry.sol', GuardWallet: 'GuardWallet.sol', GuardWalletFactory: 'GuardWallet.sol', MockUSDC: 'MockTokens.sol' }[name];
+export type ArtifactName = 'TaskEscrow' | 'ArbiterRegistry' | 'GuardWallet' | 'GuardWalletFactory' | 'MockUSDC' | 'FreeTaskPool' | 'MockProof';
+
+export function artifact(name: ArtifactName, dir = DEFAULT_ARTIFACTS): { abi: Abi; bytecode: Hex } {
+  const file = {
+    TaskEscrow: 'TaskEscrow.sol', ArbiterRegistry: 'ArbiterRegistry.sol', GuardWallet: 'GuardWallet.sol', GuardWalletFactory: 'GuardWallet.sol',
+    MockUSDC: 'MockTokens.sol', FreeTaskPool: 'FreeTaskPool.sol', MockProof: 'MockProof.sol',
+  }[name];
   const j = JSON.parse(readFileSync(join(dir, file, `${name}.json`), 'utf8'));
   return { abi: j.abi as Abi, bytecode: j.bytecode.object as Hex };
 }

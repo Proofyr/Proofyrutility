@@ -11,6 +11,8 @@ export interface ApiConfig {
   escrow: Address;
   registry: Address;
   factory: Address;
+  /** the FreeTaskPool whose review requests this API keeps; null turns the /free routes off */
+  freeTaskPool: Address | null;
   deployBlock: bigint;
   /** blocks behind head before an event is indexed; protects against reorgs */
   confirmations: bigint;
@@ -71,6 +73,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     escrow: addr(env, 'ESCROW_ADDRESS'),
     registry: addr(env, 'REGISTRY_ADDRESS'),
     factory: addr(env, 'FACTORY_ADDRESS'),
+    freeTaskPool: env.FREE_TASK_POOL_ADDRESS ? addr(env, 'FREE_TASK_POOL_ADDRESS') : null,
     deployBlock: BigInt(int(env, 'DEPLOY_BLOCK', 0, 0, Number.MAX_SAFE_INTEGER)),
     confirmations: BigInt(int(env, 'CONFIRMATIONS', 3, 0, 1000)),
     logChunk: BigInt(int(env, 'LOG_CHUNK', 2000, 1, 100_000)),

@@ -9,6 +9,8 @@ export interface Deployment {
   registry: Address;
   factory: Address;
   usdc: Address;
+  /** pays the free bounties $PROOF holders post (curated) */
+  freeTaskPool?: Address;
 }
 
 export const CANONICAL_DEPLOYMENTS: Readonly<Record<number, Deployment>> = Object.freeze({
@@ -17,6 +19,7 @@ export const CANONICAL_DEPLOYMENTS: Readonly<Record<number, Deployment>> = Objec
     registry: '0xD8F701EbfB3F4C3a06d1DF47a0091E40014a5429',
     factory: '0x06AeF8A7B1375C424F5F48aEb6204dc22c1EBD7f',
     usdc: '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65',
+    freeTaskPool: '0xb4dd24A2BBf0E2d946820E8bFd42Fee4Ce5918d7',
   }),
 });
 

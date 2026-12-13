@@ -15,6 +15,8 @@ export interface ApiConfig {
   escrow: Address;
   registry: Address;
   factory: Address;
+  /** the FreeTaskPool, where this deployment has one */
+  freeTaskPool?: Address | null;
   arbiterUrl: string;
 }
 

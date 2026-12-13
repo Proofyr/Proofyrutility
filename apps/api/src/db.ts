@@ -1,6 +1,6 @@
 // SQLite storage (node:sqlite, no native addon to build on the host).
-// Everything except sessions/nonces/terms is derived from chain events and can be rebuilt by
-// deleting the file and re-indexing.
+// Everything except sessions/nonces/terms and the free-bounty review queue is derived from chain
+// events and can be rebuilt by deleting the file and re-indexing.
 
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -75,6 +75,24 @@ CREATE INDEX IF NOT EXISTS events_contract ON events(contract, block);
 CREATE INDEX IF NOT EXISTS events_admin ON events(admin, block);
 CREATE INDEX IF NOT EXISTS events_tx ON events(tx);
 CREATE INDEX IF NOT EXISTS events_contract_name ON events(contract, name);
+
+-- free bounties waiting for, or past, the curator's review (id = termsHash); see free.ts
+CREATE TABLE IF NOT EXISTS free_requests (
+  id TEXT PRIMARY KEY,
+  holder TEXT NOT NULL,
+  title TEXT NOT NULL,
+  reward TEXT NOT NULL,
+  duration_sec INTEGER NOT NULL,
+  request_json TEXT NOT NULL,        -- {terms, review, signature}
+  status TEXT NOT NULL,              -- pending | approved | rejected
+  created INTEGER NOT NULL,
+  decision_json TEXT,                -- approval {deadline, expiry, signature, curator} or rejection {reason, signature, curator}
+  decided INTEGER
+);
+CREATE INDEX IF NOT EXISTS free_requests_holder ON free_requests(holder, created);
+CREATE INDEX IF NOT EXISTS free_requests_status ON free_requests(status, created);
+-- the review key each curator published (public half only)
+CREATE TABLE IF NOT EXISTS curator_keys (curator TEXT PRIMARY KEY, public_key TEXT NOT NULL, signature TEXT NOT NULL, created INTEGER NOT NULL);
 
 CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (

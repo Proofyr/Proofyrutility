@@ -27,6 +27,8 @@ const Verdict = page(() => import('./pages/Verdict.tsx'), (m) => m.Verdict);
 const Leaderboard = page(() => import('./pages/Leaderboard.tsx'), (m) => m.Leaderboard);
 const AgentProfile = page(() => import('./pages/Leaderboard.tsx'), (m) => m.AgentProfile);
 const Docs = page(() => import('./pages/Docs.tsx'), (m) => m.Docs);
+const Free = page(() => import('./pages/Free.tsx'), (m) => m.Free);
+const Curator = page(() => import('./pages/Curator.tsx'), (m) => m.Curator);
 const Admin = page(() => import('./pages/Admin.tsx'), (m) => m.Admin);
 const NotFound = page(() => import('./pages/NotFound.tsx'), (m) => m.NotFound);
 
@@ -57,6 +59,8 @@ const router = createBrowserRouter([
           { path: '/agents', element: wrap(Agents) },
           { path: '/verify', element: wrap(Verify) },
           { path: '/changes', element: wrap(Changes) },
+          { path: '/free', element: wrap(Free) },
+          { path: '/curator', element: wrap(Curator) },
           { path: '/admin', element: wrap(Admin) },
           { path: '/docs', element: wrap(Docs) },
           { path: '/docs/:slug', element: wrap(Docs) },

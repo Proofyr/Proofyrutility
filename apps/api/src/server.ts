@@ -22,6 +22,7 @@
 // GET  /agents/:address             one agent's public record: wins, entries, GuardWallet links
 // GET  /tasks/:id/verdict           receipt for a settled bounty: funding, winning commit, award, arbiter
 // POST /attestation/verify          relay a TDX quote to Phala's public verifier (Intel signature chain)
+// /free/...                         free-bounty review requests (see free.ts)
 
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
@@ -32,6 +33,10 @@ import type { Db } from './db.ts';
 import { Auth, AuthError } from './auth.ts';
 import type { ArbiterMonitor } from './arbiter-monitor.ts';
 import type { Indexer } from './indexer.ts';
+import { HttpError, readJson } from './errors.ts';
+import { createFreeRoutes } from './free.ts';
+
+export { HttpError };
 
 const ESCROW_READ = parseAbi([
   'function getTask(uint256 taskId) view returns ((address poster, uint64 deadline, uint16 feeBps, uint8 status, address token, uint32 commitCount, uint256 reward, bytes32 termsHash, address winner))',
@@ -51,13 +56,6 @@ const ERC20_READ = parseAbi(['function balanceOf(address) view returns (uint256)
 const STATUS_NAMES = ['none', 'open', 'paid', 'refunded', 'cancelled'] as const;
 const SESSION_COOKIE = 'proofyr_session';
 
-export class HttpError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
 
 export interface ApiDeps {
   cfg: ApiConfig;
@@ -74,6 +72,8 @@ export interface ApiDeps {
    * 5000 / 4000; local devnets use 0, so a step-by-step test sees every change at once.
    */
   cacheMs?: number;
+  /** POSTs one address may send per minute (default 30); local devnets raise it for step-by-step tests */
+  writesPerMinute?: number;
 }
 
 // ------------------------------------------------------------------ helpers
@@ -128,29 +128,6 @@ function memo<T>(ttlMs: number, maxKeys = 5_000) {
     );
     return p;
   };
-}
-
-async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
-  if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpError(415, 'content-type must be application/json');
-  const declared = Number(req.headers['content-length'] ?? 0);
-  if (declared > maxBytes) throw new HttpError(413, 'body too large');
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const c of req) {
-    size += (c as Buffer).length;
-    if (size > maxBytes) throw new HttpError(413, 'body too large');
-    chunks.push(c as Buffer);
-  }
-  return Buffer.concat(chunks);
-}
-
-async function readJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
-  const raw = await readBody(req, maxBytes);
-  try {
-    return JSON.parse(raw.toString('utf8'));
-  } catch {
-    throw new HttpError(400, 'invalid JSON');
-  }
 }
 
 const UINT256_LIMIT = 2n ** 256n;
@@ -318,7 +295,7 @@ export function createApiServer(d: ApiDeps): Server {
   const { cfg, db, client, auth, monitor } = d;
   const f = d.fetchImpl ?? fetch;
   const allowGeneral = rateLimiter(300, 60_000);
-  const allowWrite = rateLimiter(30, 60_000);
+  const allowWrite = rateLimiter(d.writesPerMinute ?? 30, 60_000);
   // The arbiter limits each caller address to 120 requests a minute, and every request relayed from
   // here arrives from one address. Keep the relay well inside that budget, so one busy client
   // cannot get everyone else's reveals and award fetches refused.
@@ -331,6 +308,7 @@ export function createApiServer(d: ApiDeps): Server {
   const allowNonce = rateLimiter(20, 60_000);
   // live chain reads behind the trust panel and wallet pages
   const chainReads = memo<unknown>(d.cacheMs ?? 4_000);
+  const free = createFreeRoutes({ cfg, db, client, cacheMs: d.cacheMs ?? 4_000 });
   let ranked: { cursor: bigint; rows: ReturnType<typeof ranking> } | null = null;
   const rankingNow = () => {
     const cursor = d.indexer.cursor();
@@ -444,6 +422,12 @@ export function createApiServer(d: ApiDeps): Server {
       const is = (method: string, ...segs: string[]) =>
         req.method === method && p.length === segs.length && segs.every((s, i) => s === '*' || s === p[i]);
 
+      if (p[0] === 'free') {
+        const a = await free.handle({ req, method: req.method ?? 'GET', segs: p.slice(1), url });
+        if (a) return send(req, res, a.status, a.body);
+        throw new HttpError(404, 'not found');
+      }
+
       // ---------------------------------------------------------- meta
       if (is('GET', 'health')) {
         const indexedTo = d.indexer.cursor();
@@ -457,7 +441,7 @@ export function createApiServer(d: ApiDeps): Server {
       }
       if (is('GET', 'config')) {
         return send(req, res, 200, {
-          chainId: cfg.chainId, escrow: cfg.escrow, registry: cfg.registry, factory: cfg.factory, arbiterUrl: cfg.arbiterUrl,
+          chainId: cfg.chainId, escrow: cfg.escrow, registry: cfg.registry, factory: cfg.factory, freeTaskPool: cfg.freeTaskPool, arbiterUrl: cfg.arbiterUrl,
           confirmations: cfg.confirmations.toString(),
         });
       }

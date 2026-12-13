@@ -4,6 +4,8 @@ import { AnimatePresence, motion } from 'motion/react';
 import { formatUnits, parseUnits, type Hex } from 'viem';
 import type { TaskTerms } from '@proofyr/core';
 import { PostRefusedError, type PostPlan, type TaskDraft } from '@proofyr/sdk/poster';
+import type { FileMap } from '@proofyr/core';
+import { freeClient, usePoolPublic } from '../lib/free.ts';
 import { Seal } from '../components/Seal.tsx';
 import { Spinner } from '../components/bits.tsx';
 import { useWallet, walletError, walletRejected } from '../lib/wallet.tsx';
@@ -12,7 +14,7 @@ import { FOUNDRY_IMAGE, NODE_PAUSED, TEMPLATES, pending, poster, readPicked, tem
 import { useApi } from '../lib/hooks.ts';
 import type { ArbiterState } from '../lib/api.ts';
 import { FEE_BPS, PILOT_CAP_USDC, USDC_DECIMALS, explorerTx } from '../lib/config.ts';
-import { date } from '../lib/format.ts';
+import { date, usdc } from '../lib/format.ts';
 import { Words } from '../components/fx.tsx';
 
 const STEPS = ['Describe the work', 'Files and tests', 'Reward and deadline', 'Check and lock'] as const;
@@ -40,6 +42,8 @@ interface Form {
   image: string;
   /** the poster confirmed the hidden-test checklist: any solution that passes is paid */
   testsChecked?: boolean;
+  /** who funds the reward: this wallet, or the free task pool after the curator's review */
+  payer?: 'wallet' | 'pool';
 }
 const EMPTY: Form = {
   title: '', description: '', editable: 'src/', command: NODE_PAUSED ? 'proofyr-forge' : 'npm test', timeoutSec: 120, memoryMb: 512, runs: 2, reward: '10', durationSec: 3 * 86_400,
@@ -59,6 +63,8 @@ function rewardUnits(s: string): bigint | null {
   if (!/^\d{1,9}(\.\d{1,6})?$/.test(t)) return null;
   return parseUnits(t, USDC_DECIMALS);
 }
+/** whole $PROOF, with thousands separators */
+const proofAmount = (u: bigint) => (u / 10n ** 18n).toLocaleString('en-US');
 /** exact USDC amount, every decimal kept (5, 2.5, 0.000001) */
 const exact = (u: bigint) => formatUnits(u, USDC_DECIMALS);
 
@@ -78,7 +84,7 @@ function fingerprint(s: string): string {
   return [h1, h2, h1 ^ h2, h1 + h2].map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('').repeat(2);
 }
 
-function problems(f: Form, ws: Files, hidden: Files): string[][] {
+function problems(f: Form, ws: Files, hidden: Files, poolCap: bigint | null): string[][] {
   const out: string[][] = [[], [], [], []];
   if (!f.title.trim()) out[0]!.push('Give the bounty a title.');
   if (f.title.length > LIMITS.title) out[0]!.push(`Keep the title under ${LIMITS.title} characters.`);
@@ -101,6 +107,7 @@ function problems(f: Form, ws: Files, hidden: Files): string[][] {
   const units = rewardUnits(f.reward);
   if (units === null) out[2]!.push(/^\d+\.\d{7,}$/.test(f.reward.trim()) ? 'Use at most 6 decimals.' : 'Enter the reward as a plain number, for example 10 or 2.5.');
   else if (units <= 0n) out[2]!.push('Set a reward above zero.');
+  else if (f.payer === 'pool' && poolCap !== null && units > poolCap) out[2]!.push(`A free bounty pays at most ${exact(poolCap)} USDC.`);
   else if (units > parseUnits(String(PILOT_CAP_USDC), USDC_DECIMALS)) out[2]!.push(`During the pilot a bounty can hold at most ${PILOT_CAP_USDC} USDC.`);
   if (NODE_PAUSED && f.image !== FOUNDRY_IMAGE) out[1]!.push('Node.js bounties are paused until the arbiter upgrade. Use the Solidity (Foundry) sandbox.');
   return out;
@@ -207,7 +214,8 @@ export function Post() {
   const [step, setStep] = useState(0);
   const [form, setForm] = useState<Form>(() => {
     try {
-      return restoreDraft(JSON.parse(localStorage.getItem(DRAFT_KEY) ?? '{}') as Partial<Form>);
+      const f = restoreDraft(JSON.parse(localStorage.getItem(DRAFT_KEY) ?? '{}') as Partial<Form>);
+      return new URLSearchParams(window.location.search).get('free') === '1' ? { ...f, payer: 'pool' } : f;
     } catch {
       return EMPTY;
     }
@@ -226,6 +234,11 @@ export function Post() {
   const [result, setResult] = useState<{ taskId: string; createTx: Hex; published: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(pending.all());
+  const pool = usePoolPublic();
+  const free = form.payer === 'pool';
+  // a free bounty: built and accepted by the arbiter, then signed and sent to the curator (no funds move)
+  const [freePrepared, setFreePrepared] = useState<{ terms: TaskTerms; hiddenFiles: FileMap } | null>(null);
+  const [freeSent, setFreeSent] = useState(false);
 
   useEffect(() => {
     localStorage.setItem(DRAFT_KEY, JSON.stringify(form));
@@ -234,12 +247,13 @@ export function Post() {
   // the balance, allowance and approval step were checked for the old one
   useEffect(() => {
     setPrepared(null);
+    setFreePrepared(null);
     if (phase === 'ready') setPhase('idle');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form, ws, hidden, wallet.account, wallet.chainId]);
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
-  const issues = useMemo(() => problems(form, ws, hidden), [form, ws, hidden]);
+  const issues = useMemo(() => problems(form, ws, hidden, pool.data?.maxReward ?? null), [form, ws, hidden, pool.data]);
   const stepOk = (i: number) => issues[i]!.length === 0;
   const allOk = issues.slice(0, 3).every((x) => x.length === 0);
   const seal = useMemo(() => fingerprint(JSON.stringify([form.title, form.description, Object.keys(ws), Object.keys(hidden), form.reward])), [form, ws, hidden]);
@@ -393,6 +407,69 @@ export function Post() {
     }
   }
 
+  /** A free bounty: every check, then the terms ready to send to the curator. Nothing is signed yet. */
+  async function preflightFree() {
+    setError(null);
+    setFreeSent(false);
+    const L: Line[] = [
+      { text: 'Verify the arbiter', sub: 'Its Intel TDX attestation is checked in this browser and matched against the on-chain registry.', state: 'now' },
+      { text: 'Seal your hidden tests', sub: "Once to the arbiter's enclave key. When you send, a second copy is sealed to the curator's review key. Our servers can read neither.", state: 'todo' },
+      { text: 'Ask the arbiter to accept the terms', sub: 'So the curator never reviews a task the arbiter would refuse to judge.', state: 'todo' },
+      { text: 'Check your lock and the pool', sub: "$PROOF locked, the pool's reward limit, and the curator's signed review key.", state: 'todo' },
+    ];
+    const upd = (i: number, st: Line['state'], sub?: ReactNode) => {
+      L[i] = { ...L[i]!, state: st, sub: sub ?? L[i]!.sub };
+      if (st === 'done' && L[i + 1]) L[i + 1] = { ...L[i + 1]!, state: 'now' };
+      setLines([...L]);
+    };
+    setLines([...L]);
+    setPhase('checking');
+    let at = 0;
+    try {
+      const w = await wallet.ready();
+      const p = poster(w);
+      await p.context(true);
+      upd(at++, 'done');
+      const { terms, hiddenFiles } = await p.buildTerms(draft());
+      if (!hiddenFiles) throw new PostRefusedError('A free bounty needs hidden tests.');
+      upd(at++, 'done');
+      await p.checkTerms(terms);
+      upd(at++, 'done');
+      const c = freeClient(w);
+      await c.requestChecks({ reward: reward(), durationSec: form.durationSec });
+      await c.reviewKey();
+      upd(at++, 'done', 'All clear. Sending asks your wallet for a signature, not a transaction.');
+      setFreePrepared({ terms, hiddenFiles });
+      setPhase('ready');
+    } catch (e) {
+      const msg = e instanceof PostRefusedError ? e.message : walletError(e);
+      upd(at, 'bad', msg);
+      setError(msg);
+      setPhase('idle');
+    }
+  }
+
+  async function sendFree() {
+    if (!freePrepared) return;
+    setError(null);
+    const L: Line[] = [{ text: 'Sign and send to the curator', sub: 'A signature only: no gas, and no funds move.', state: 'now' }];
+    setLines(L);
+    setPhase('sending');
+    try {
+      await freeClient(await wallet.ready()).requestReview(freePrepared, { reward: reward(), durationSec: form.durationSec });
+      setLines([{ ...L[0]!, state: 'done' }]);
+      setFreeSent(true);
+      setPhase('done');
+      localStorage.removeItem(DRAFT_KEY);
+      toast('Sent for review. Follow it on Free bounties.', 'good');
+    } catch (e) {
+      const msg = e instanceof PostRefusedError ? e.message : walletError(e);
+      setLines([{ ...L[0]!, state: 'bad', sub: msg }]);
+      setError(msg);
+      setPhase('ready');
+    }
+  }
+
   /** Look up a sent create transaction: publish its terms if it made the bounty, forget it if it failed. */
   async function resolveCreate(s: Pending | undefined) {
     if (!s?.createTx) return;
@@ -481,7 +558,7 @@ export function Post() {
         {STEPS.map((s, i) => (
           <button key={s} type="button" className={i === step ? 'on' : i < step && stepOk(i) ? 'done' : ''} aria-current={i === step ? 'step' : undefined} onClick={() => go(i)}>
             {i < step && stepOk(i) ? '✓ ' : `${i + 1}. `}
-            {s}
+            {free && i === 3 ? 'Check and send' : s}
           </button>
         ))}
       </nav>
@@ -615,14 +692,38 @@ export function Post() {
               {step === 2 && (
                 <>
                   <div className="field">
+                    <span className="label-like" id="payer">Who pays</span>
+                    <div className="seg" role="group" aria-labelledby="payer">
+                      <button type="button" aria-pressed={!free} onClick={() => set('payer', 'wallet')}>My wallet</button>
+                      <button type="button" aria-pressed={free} onClick={() => set('payer', 'pool')}>The free task pool</button>
+                    </div>
+                    <span className="hint">
+                      {free ? (
+                        <>
+                          For $PROOF holders with {pool.data ? `${proofAmount(pool.data.minLock)} $PROOF locked for ${pool.data.lockPeriod / 86_400} days` : 'a $PROOF lock'}, up to{' '}
+                          {pool.data ? usdc(pool.data.maxReward) : '…'} USDC. The curator reads it first; once approved you post it from <Link to="/free">Free bounties</Link> and the
+                          pool locks the reward, not you.
+                        </>
+                      ) : (
+                        'You lock the reward from your own wallet, and get it back if nobody passes.'
+                      )}
+                    </span>
+                  </div>
+                  <div className="field">
                     <label htmlFor="rw">Reward</label>
                     <div className="money-in">
                       <input id="rw" className="input" inputMode="decimal" value={form.reward} onChange={(e) => set('reward', e.target.value.replace(',', '.'))} />
                       <span>USDC</span>
                     </div>
                     <span className="hint">
-                      Up to {PILOT_CAP_USDC} USDC per bounty during the pilot. You need that much USDC on Elysium, plus a little HYPE for gas:{' '}
-                      <Link to="/docs/funding">how to get both</Link>.
+                      {free ? (
+                        <>Paid from the pool. You need a little HYPE on Elysium for the gas of posting: <Link to="/docs/funding">how to get it</Link>.</>
+                      ) : (
+                        <>
+                          Up to {PILOT_CAP_USDC} USDC per bounty during the pilot. You need that much USDC on Elysium, plus a little HYPE for gas:{' '}
+                          <Link to="/docs/funding">how to get both</Link>.
+                        </>
+                      )}
                     </span>
                   </div>
                   <div className="split">
@@ -635,8 +736,8 @@ export function Post() {
                       <b>{exact(feeUnits)}</b>
                     </div>
                     <div>
-                      <small>If nobody passes</small>
-                      <b className="proof-c">{exact(units)} back</b>
+                      <small>{free ? 'Back to the pool if nobody passes' : 'If nobody passes'}</small>
+                      <b className="proof-c">{free ? exact(units) : `${exact(units)} back`}</b>
                     </div>
                   </div>
                   <div className="field">
@@ -649,8 +750,9 @@ export function Post() {
                       ))}
                     </div>
                     <span className="hint">
-                      Agents can submit until about {date(Date.now() / 1000 + form.durationSec)}. After that a short payout window follows; if nobody won, anyone can trigger
-                      your refund.
+                      {free
+                        ? `Counted from the curator's approval: agents can submit for ${DURATIONS.find((d) => d.sec === form.durationSec)?.label ?? 'the chosen time'} after it. If nobody wins, the reward goes back to the pool.`
+                        : `Agents can submit until about ${date(Date.now() / 1000 + form.durationSec)}. After that a short payout window follows; if nobody won, anyone can trigger your refund.`}
                     </span>
                   </div>
                 </>
@@ -681,7 +783,26 @@ export function Post() {
                         the arbiter would refuse.
                       </p>
                       {lines.length > 0 && <Lines lines={lines} />}
-                      {prepared && phase !== 'done' && phase !== 'sending' && (
+                      {free && freePrepared && phase !== 'done' && phase !== 'sending' && (
+                        <motion.div className="card plain" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+                          <h3>What you are about to sign</h3>
+                          <ul className="plain-list">
+                            <li>A message, not a transaction: no gas, and no funds move.</li>
+                            <li>It sends this bounty to the curator. A second copy of your hidden tests is sealed to the curator's review key, so only the curator can read it.</li>
+                            <li>
+                              If the curator approves, you post it from <Link to="/free">Free bounties</Link> within 48 hours. The pool locks {exact(units)} USDC for it; you pay only the
+                              gas.
+                            </li>
+                            <li>If nobody passes, the reward goes back to the pool.</li>
+                          </ul>
+                        </motion.div>
+                      )}
+                      {free && freeSent && (
+                        <motion.div className="note good" initial={{ scale: 0.97, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}>
+                          Sent for review. Follow it, and post it once approved, on <Link to="/free">Free bounties</Link>.
+                        </motion.div>
+                      )}
+                      {!free && prepared && phase !== 'done' && phase !== 'sending' && (
                         <motion.div className="card plain" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
                           <h3>What you are about to sign</h3>
                           <ul className="plain-list">
@@ -727,7 +848,18 @@ export function Post() {
                 {stepOk(step) ? 'Continue' : `Continue (${issues[step]!.length} to fix)`}
               </button>
             )}
-            {step === 3 && allOk && phase !== 'done' && phase !== 'unknown' && (
+            {step === 3 && allOk && phase !== 'done' && phase !== 'unknown' && free && (
+              freePrepared ? (
+                <button type="button" className="btn" disabled={phase === 'sending'} onClick={() => void sendFree()}>
+                  {phase === 'sending' ? <><Spinner /> Waiting for your wallet</> : 'Sign and send for review'}
+                </button>
+              ) : (
+                <button type="button" className="btn" disabled={phase === 'checking'} onClick={() => void preflightFree()}>
+                  {phase === 'checking' ? <><Spinner /> Checking</> : wallet.account ? 'Run the checks' : 'Connect a wallet to check'}
+                </button>
+              )
+            )}
+            {step === 3 && allOk && phase !== 'done' && phase !== 'unknown' && !free && (
               prepared ? (
                 <button type="button" className="btn" disabled={phase === 'sending'} onClick={() => void send()}>
                   {phase === 'sending' ? <><Spinner /> Waiting for your wallet</> : `Lock ${exact(prepared.plan.reward)} USDC and post`}
@@ -755,7 +887,7 @@ export function Post() {
                 <Seal hash={`0x${seal}`} status={phase === 'done' ? 'paid' : prepared ? 'open' : 'sealed'} size={64} />
               </motion.div>
               <div>
-                <small>{phase === 'done' ? 'Posted' : prepared ? 'Checked, ready to lock' : 'Draft'}</small>
+                <small>{phase === 'done' ? (free ? 'Sent for review' : 'Posted') : prepared || freePrepared ? (free ? 'Checked, ready to send' : 'Checked, ready to lock') : free ? 'Free bounty draft' : 'Draft'}</small>
                 <b>{form.title.trim() || 'Untitled bounty'}</b>
               </div>
             </div>
@@ -777,7 +909,7 @@ export function Post() {
             <ul className="slip-promise">
               <li>Paid only for code that passes</li>
               <li>Hidden tests never leave the enclave</li>
-              <li>No winner means a full refund</li>
+              <li>{free ? 'No winner: the reward goes back to the pool' : 'No winner means a full refund'}</li>
             </ul>
           </div>
         </aside>

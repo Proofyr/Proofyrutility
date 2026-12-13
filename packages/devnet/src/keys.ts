@@ -8,6 +8,7 @@ export const DEV_KEYS = {
   agentOwner: '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a',
   agentKey: '0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6',
   rival: '0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a',
+  curator: '0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba',
 } as const satisfies Record<string, Hex>;
 export const devAddr = (k: keyof typeof DEV_KEYS): Address => privateKeyToAccount(DEV_KEYS[k]).address;
 

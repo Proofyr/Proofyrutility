@@ -124,6 +124,11 @@ export class PosterClient {
     else throw new Error('publicClient or rpcUrl required');
   }
 
+  /** The client this poster reads the chain through. */
+  get publicClient(): PublicClient {
+    return this.pub;
+  }
+
   private async api<T>(path: string, body?: unknown): Promise<{ status: number; json: T }> {
     const r = await this.f(`${this.o.apiUrl}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
@@ -158,7 +163,7 @@ export class PosterClient {
   }
 
   /** Turn a draft into terms: hidden tests sealed to the verified arbiter, schema-validated. */
-  async buildTerms(draft: TaskDraft): Promise<{ terms: TaskTerms; termsHash: Hex }> {
+  async buildTerms(draft: TaskDraft): Promise<{ terms: TaskTerms; termsHash: Hex; hiddenFiles?: FileMap }> {
     const { config, arbiter } = await this.context();
     const enc = (files: Record<string, string>): FileMap =>
       Object.fromEntries(Object.entries(files).map(([p, c]) => [p, draft.encoding === 'base64' ? c : toBase64(utf8(c))]));
@@ -188,8 +193,10 @@ export class PosterClient {
 
     const nonce = `0x${toHex(randomBytes(32))}` as Hex;
     let hidden: TaskTerms['hidden'];
+    let hiddenFiles: FileMap | undefined;
     if (draft.hiddenTests && Object.keys(draft.hiddenTests).length) {
       const files = enc(draft.hiddenTests);
+      hiddenFiles = files;
       hidden = {
         sealed: sealJson(arbiter.sealPublicKey, files, hiddenTestsContext(nonce)),
         sha256: `0x${toHex(sha256(utf8(canonicalJson(files))))}`,
@@ -205,7 +212,8 @@ export class PosterClient {
     } catch (e) {
       throw new PostRefusedError(`invalid task: ${(e as Error).message}`);
     }
-    return { terms, termsHash: termsHash(terms) };
+    // hiddenFiles: the plain hidden tests as sealed above (a free bounty seals them a second time, to the curator)
+    return { terms, termsHash: termsHash(terms), ...(hiddenFiles ? { hiddenFiles } : {}) };
   }
 
   /** Ask the arbiter whether it accepts these terms (no funds involved). Throws with its reason. */
@@ -376,12 +384,8 @@ export class PosterClient {
   }
 }
 
-/**
- * Images the live arbiter judges by the test command's exit code alone. Solution code runs in the
- * same process as the tests there, so a solution can exit 0 itself; posting on them is refused
- * until an arbiter with its own test harness is registered.
- */
-function createdTaskId(logs: readonly { address: Address; data: Hex; topics: readonly Hex[] }[], escrow: Address): bigint | undefined {
+/** The task id in a TaskCreated event of `escrow` among these logs. */
+export function createdTaskId(logs: readonly { address: Address; data: Hex; topics: readonly Hex[] }[], escrow: Address): bigint | undefined {
   for (const log of logs) {
     if (getAddress(log.address) !== getAddress(escrow)) continue;
     try {
@@ -394,6 +398,11 @@ function createdTaskId(logs: readonly { address: Address; data: Hex; topics: rea
   return undefined;
 }
 
+/**
+ * Images the live arbiter judges by the test command's exit code alone. Solution code runs in the
+ * same process as the tests there, so a solution can exit 0 itself; posting on them is refused
+ * until an arbiter with its own test harness is registered.
+ */
 export function judgedByExitCodeOnly(image: string): boolean {
   return /^(docker\.io\/)?(library\/)?node[@:]/.test(image);
 }

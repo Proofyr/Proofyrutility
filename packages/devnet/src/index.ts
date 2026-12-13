@@ -40,11 +40,13 @@ export interface Devnet {
   arbiterUrl: string;
   db: Db;
   indexer: Indexer;
+  /** with startDevnet({ freePool: true }): a FreeTaskPool (curator = DEV_KEYS.curator) and a mock $PROOF */
+  free: { pool: Address; proof: Address } | null;
   warp(seconds: number): Promise<void>;
   stop(): void;
 }
 
-export async function startDevnet(o: { revealWindowSec?: number } = {}): Promise<Devnet> {
+export async function startDevnet(o: { revealWindowSec?: number; freePool?: boolean } = {}): Promise<Devnet> {
   const contracts = resolve(DEFAULT_ARTIFACTS, '..');
   if (!existsSync(join(DEFAULT_ARTIFACTS, 'GuardWallet.sol', 'GuardWallet.json'))) {
     if (spawnSync('forge', ['build'], { cwd: contracts, stdio: 'inherit' }).status !== 0) throw new Error('forge build failed');
@@ -78,6 +80,16 @@ export async function startDevnet(o: { revealWindowSec?: number } = {}): Promise
   await c.write(DEV_KEYS.owner, usdc, ERC20_ABI, 'mint', [devAddr('poster'), 1_000_000_000n]);
   await c.write(DEV_KEYS.poster, usdc, ERC20_ABI, 'approve', [addrs.escrow, 2n ** 255n]);
 
+  let free: Devnet['free'] = null;
+  if (o.freePool) {
+    const proof = (await c.deploy(DEV_KEYS.owner, 'MockProof')).address;
+    const params = { minLock: 50_000n * 10n ** 18n, lockPeriod: 7n * 86_400n, maxReward: 10_000_000n, cooldown: 7n * 86_400n, epochBudget: 20_000_000n };
+    const pool = (await c.deploy(DEV_KEYS.owner, 'FreeTaskPool', [owner, owner, devAddr('curator'), addrs.escrow, usdc, proof, params])).address;
+    await c.write(DEV_KEYS.owner, usdc, ERC20_ABI, 'mint', [pool, 100_000_000n]);
+    await c.write(DEV_KEYS.owner, proof, ERC20_ABI, 'mint', [devAddr('poster'), 1_000_000n * 10n ** 18n]);
+    free = { pool, proof };
+  }
+
   const acfg = loadArbiterConfig({ ...arbEnv, ESCROW_ADDRESS: addrs.escrow });
   const store = new Store(acfg.dataDir);
   await store.init();
@@ -89,18 +101,18 @@ export async function startDevnet(o: { revealWindowSec?: number } = {}): Promise
   const cfg = loadApiConfig({
     PUBLIC_ORIGIN: 'http://localhost:5173', INSECURE_COOKIES: '1', CHAIN_ID: String(foundry.id), RPC_URL: rpc,
     ESCROW_ADDRESS: addrs.escrow, REGISTRY_ADDRESS: addrs.registry, FACTORY_ADDRESS: addrs.factory, DEPLOY_BLOCK: '0', CONFIRMATIONS: '0',
-    ARBITER_URL: arbiterUrl, DB_PATH: join(tmp, 'api', 'proofyr.db'),
+    ARBITER_URL: arbiterUrl, DB_PATH: join(tmp, 'api', 'proofyr.db'), ...(free ? { FREE_TASK_POOL_ADDRESS: free.pool } : {}),
   });
   const db = openDb(cfg.dbPath);
   const indexer = new Indexer(db, cfg, c.pub as never);
   const apiServer: Server = createApiServer({
-    cfg, db, client: c.pub as never, auth: new Auth(db, c.pub as never, cfg), monitor: new ArbiterMonitor(c.pub as never, arbiterUrl, addrs.registry), indexer, cacheMs: 0,
+    cfg, db, client: c.pub as never, auth: new Auth(db, c.pub as never, cfg), monitor: new ArbiterMonitor(c.pub as never, arbiterUrl, addrs.registry), indexer, cacheMs: 0, writesPerMinute: 10_000,
   });
   await new Promise<void>((r) => apiServer.listen(0, '127.0.0.1', r));
   const apiUrl = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
 
   return {
-    c, rpc, usdc, addrs, keys, engine, apiUrl, arbiterUrl, db, indexer, warp,
+    c, rpc, usdc, addrs, keys, engine, apiUrl, arbiterUrl, db, indexer, free, warp,
     stop() {
       apiServer.close();
       arbiterServer.close();
