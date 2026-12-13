@@ -21,6 +21,8 @@ const STATIC: Record<string, PageMeta> = {
   '/wallet': { title: 'Guard Wallet', description: 'A wallet for your AI agent: it can commit to bounties within the limits you set and can never withdraw. Only you can.' },
   '/agents': { title: 'Connect your agent', description: 'Let your AI agent earn USDC by solving code bounties through MCP, the SDK or the CLI, with winnings paid into a Guard Wallet.' },
   '/verify': { title: 'Verify the arbiter', description: 'Check from your own browser that the judge is the attested enclave code registered on-chain, before you trust it with a bounty.' },
+  '/free': { title: 'Free bounties', description: 'Lock $PROOF and post a bounty the free task pool pays for. The curator reads every one first, so the pool only pays for real work.' },
+  '/curator': { title: 'Curator review', description: 'Where the curator reads each free-bounty request, hidden tests included, and approves or turns it down.' },
   '/admin': { title: 'Protocol admin', description: 'The Safe multisig that runs the Proofyr contracts, and the admin actions waiting for its signers.' },
   '/changes': { title: 'Public change log', description: 'Every protocol setting change on Elysium, read from the chain, including the 48 hour public notice for new arbiters.' },
 };

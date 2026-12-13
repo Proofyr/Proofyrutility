@@ -15,7 +15,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
 const SITE = 'https://proofyr.com';
 const docs = readdirSync(join(root, 'src/docs')).filter((f) => f.endsWith('.md')).map((f) => `/docs/${f.slice(0, -3)}`);
-const ROUTES = ['/', '/bounties', '/leaderboard', '/post', '/wallet', '/agents', '/verify', '/changes', '/docs', ...docs];
+const ROUTES = ['/', '/bounties', '/leaderboard', '/post', '/free', '/wallet', '/agents', '/verify', '/changes', '/docs', ...docs];
 
 // the fallback shell serves many URLs, so it must not claim to be the home page
 const shell = readFileSync(join(dist, 'index.html'), 'utf8')
