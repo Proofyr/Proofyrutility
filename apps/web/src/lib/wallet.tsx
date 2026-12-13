@@ -86,10 +86,31 @@ const metaMaskAppWallet = (params: WalletParams): Wallet => {
   };
 };
 
+// Wallets that announce themselves over EIP-6963 are listed by name under "Installed". Extensions answer
+// the request synchronously, so this set is filled before the wallet list below is built.
+const announced = new Set<string>();
+if (typeof window !== 'undefined') {
+  window.addEventListener('eip6963:announceProvider', (e) => {
+    const rdns = (e as CustomEvent<{ info?: { rdns?: string } }>).detail?.info?.rdns;
+    if (rdns) announced.add(rdns);
+  });
+  window.dispatchEvent(new Event('eip6963:requestProvider'));
+}
+
+/**
+ * The generic "Browser Wallet" entry, only for an older wallet that injects window.ethereum without
+ * announcing itself. Otherwise it would repeat a wallet already listed, or, with no wallet at all,
+ * offer a button that cannot work.
+ */
+const legacyInjectedWallet = (): Wallet => ({
+  ...injectedWallet(),
+  hidden: () => typeof window === 'undefined' || !(window as { ethereum?: unknown }).ethereum || announced.size > 0,
+});
+
 const connectors = connectorsForWallets(
   [
     { groupName: 'Popular', wallets: [metaMaskAppWallet, rabbyWallet, rainbowWallet, trustWallet, okxWallet, walletConnectQrWallet] },
-    { groupName: 'Other', wallets: [injectedWallet] },
+    { groupName: 'Other', wallets: [legacyInjectedWallet] },
   ],
   {
     appName: BRAND,
@@ -123,7 +144,7 @@ interface Ctx {
   pub: PublicClient;
   /** opens the wallet list */
   openPicker: () => void;
-  /** opens the connected account panel (address, copy, disconnect) */
+  /** opens the account panel (address, copy, disconnect); on another network, the network panel (switch, disconnect) */
   openAccount: () => void;
   disconnect: () => void;
   switchChain: () => Promise<void>;
@@ -150,7 +171,9 @@ function WalletState({ children }: { children: ReactNode }) {
   const { address, chainId, status } = useAccount();
   const { disconnect } = useDisconnect();
   const { openConnectModal } = useConnectModal();
+  // RainbowKit offers the account modal only on Elysium; on another network the chain modal takes its place
   const { openAccountModal } = useAccountModal();
+  const { openChainModal } = useChainModal();
 
   const switchChain = useCallback(async () => {
     // wagmi asks the wallet to switch and, if it doesn't know Elysium yet, to add it with the chainlist details
@@ -175,12 +198,12 @@ function WalletState({ children }: { children: ReactNode }) {
       onChain: !!account && chainId === elysium.id,
       pub,
       openPicker: () => openConnectModal?.(),
-      openAccount: () => openAccountModal?.(),
+      openAccount: () => (openAccountModal ?? openChainModal)?.(),
       disconnect: () => disconnect(),
       switchChain,
       ready,
     }),
-    [account, chainId, openConnectModal, openAccountModal, disconnect, switchChain, ready],
+    [account, chainId, openConnectModal, openAccountModal, openChainModal, disconnect, switchChain, ready],
   );
   return <WalletCtx.Provider value={value}>{children}</WalletCtx.Provider>;
 }

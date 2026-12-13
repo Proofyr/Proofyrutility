@@ -34,11 +34,18 @@ function WalletButton() {
     );
   }
   if (!w.onChain) {
+    // the account button stays next to the switch, so a wallet that cannot join Elysium can still disconnect
     return (
-      <button className="btn small coin" type="button" onClick={() => w.switchChain().catch((e) => toast(walletError(e), 'bad'))}>
-        <span className="lbl-long">Switch to Elysium</span>
-        <span className="lbl-short">Switch</span>
-      </button>
+      <>
+        <button className="btn small coin" type="button" onClick={() => w.switchChain().catch((e) => toast(walletError(e), 'bad'))}>
+          <span className="lbl-long">Switch to Elysium</span>
+          <span className="lbl-short">Switch</span>
+        </button>
+        <button className="btn small ghost" type="button" title="Account (wrong network)" aria-label="Account, wrong network" aria-haspopup="dialog" onClick={w.openAccount}>
+          <span className="dot" style={{ color: 'var(--alarm)' }} />
+          <span className="mono lbl-long">{short(w.account)}</span>
+        </button>
+      </>
     );
   }
   return (
