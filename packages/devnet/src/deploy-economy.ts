@@ -134,7 +134,7 @@ writeFileSync(out, `${JSON.stringify({
   deployBlock: burner.block.toString(),
   settings: {
     owner: SAFE, guardian: GUARDIAN, usdc: USDC, proof: PROOF, escrow: ESCROW,
-    split: { treasury: SAFE, ...SPLIT_BPS },
+    split: { treasuryAddress: SAFE, treasuryBps: SPLIT_BPS.treasury, poolBps: SPLIT_BPS.pool, buybackBps: SPLIT_BPS.buyback },
     buyback: { maxPerBuyback: '100 USDC', minInterval: '24h', executor: null, adapter: null },
     pool: { minLock: '50000 PROOF', lockPeriod: '7d', maxReward: '10 USDC', cooldown: '7d', epochBudget: '20 USDC', curator: null },
   },

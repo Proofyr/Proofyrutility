@@ -21,9 +21,10 @@
     "proof": "0x483ABb9cf2aD4fE4FF166cB682F7AD3Fe537F654",
     "escrow": "0x397347Be169CC719C86F52398573DFfbD5bA7914",
     "split": {
-      "treasury": 4000,
-      "pool": 3500,
-      "buyback": 2500
+      "treasuryAddress": "0xe9fD5d6a6FA3f0e963c125819eD9188cb9423f3A",
+      "treasuryBps": 4000,
+      "poolBps": 3500,
+      "buybackBps": 2500
     },
     "buyback": {
       "maxPerBuyback": "100 USDC",
