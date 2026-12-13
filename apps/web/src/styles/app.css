@@ -1103,6 +1103,21 @@ pre,
 .ftr a:hover {
   color: var(--fog);
 }
+.ftr-social {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  margin-top: 1.25rem;
+}
+.ftr-social a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--fog);
+}
+.ftr-social a:hover {
+  color: var(--proof);
+}
 .addr-list {
   display: grid;
   gap: 0.4rem;

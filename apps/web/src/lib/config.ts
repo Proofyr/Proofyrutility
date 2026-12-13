@@ -8,6 +8,7 @@ export const API = '/api';
 export const RPC_URL = 'https://rpc.elysium.kinetiq.xyz';
 export const EXPLORER = 'https://elysium.kinetiq.xyz';
 export const REPO_URL = 'https://github.com/Proofyr/Proofyrutility';
+export const X_URL = 'https://x.com/Proofyr';
 export const USDC: Address = '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65';
 /**
  * The deployed contracts, built into the site. The API's /config must name exactly these (see api.ts),
