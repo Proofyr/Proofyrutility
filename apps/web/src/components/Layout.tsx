@@ -5,7 +5,7 @@ import { useWallet, walletError } from '../lib/wallet.tsx';
 import { useToast } from '../lib/toast.tsx';
 import { useApi } from '../lib/hooks.ts';
 import type { Config } from '../lib/api.ts';
-import { BRAND, REPO_URL, USDC, X_URL, explorerAddr } from '../lib/config.ts';
+import { BRAND, PROOF_TOKEN, REPO_URL, USDC, X_URL, explorerAddr } from '../lib/config.ts';
 import { short } from '../lib/format.ts';
 import { applyMeta, metaFor } from '../lib/meta.ts';
 import { Brandmark } from './Seal.tsx';
@@ -131,6 +131,7 @@ function Footer() {
                 <a href={explorerAddr(cfg.registry)} target="_blank" rel="noreferrer">Arbiter registry <span className="mono">{short(cfg.registry)}</span></a>
                 <a href={explorerAddr(cfg.factory)} target="_blank" rel="noreferrer">Guard Wallet factory <span className="mono">{short(cfg.factory)}</span></a>
                 <a href={explorerAddr(USDC)} target="_blank" rel="noreferrer">USDC <span className="mono">{short(USDC)}</span></a>
+                <a href={explorerAddr(PROOF_TOKEN)} target="_blank" rel="noreferrer">$PROOF <span className="mono">{short(PROOF_TOKEN)}</span></a>
               </>
             ) : (
               <span className="skel" style={{ width: '10rem' }} />

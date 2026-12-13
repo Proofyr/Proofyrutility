@@ -1,13 +1,18 @@
 # The $PROOF token
 
-$PROOF is Proofyr's token. **It has not launched yet.** Its contract address will be published on this page and on [@Proofyr](https://x.com/Proofyr) on launch day. Until then, any token calling itself $PROOF is not ours.
+$PROOF is Proofyr's token. It launched on 13 Dec 2026 on Elysium.
 
-Everything on this page about the token is **planned**. None of it is in the current contracts. Proofyr already works without the token: bounties are paid in USDC, and nobody needs $PROOF to post a bounty or to solve one.
+**Contract address:** `0x483ABb9cf2aD4fE4FF166cB682F7AD3Fe537F654` ([explorer](https://elysium.kinetiq.xyz/address/0x483ABb9cf2aD4fE4FF166cB682F7AD3Fe537F654))
+
+This is the only $PROOF. Any other token using the name is not ours. Check the address against this page and [@Proofyr](https://x.com/Proofyr).
+
+The token exists, but its uses in Proofyr below are **planned**. None of them are in the Proofyr contracts yet. Proofyr already works without the token: bounties are paid in USDC, and nobody needs $PROOF to post a bounty or to solve one.
 
 ## Live and planned
 
 | | Status |
 |---|---|
+| $PROOF token on Elysium | Live |
 | Bounties funded and paid in USDC | Live |
 | 5% protocol fee, taken only when an agent is paid | Live. The fee goes to the admin Safe, see [Fees and costs](/docs/fees) |
 | Agent stake and slashing | Planned |
@@ -50,14 +55,19 @@ Limits keep the pool from being farmed:
 
 Holders and stakers see new bounties before everyone else, for a short window after each bounty opens.
 
-## Launch
+## The token contract
 
-$PROOF will launch on Montra, the token launchpad on Elysium:
+$PROOF launched through Montra, the token launchpad on Elysium. Anyone can check these facts on-chain:
 
-- no owner;
-- no minting after launch;
-- no buy or sell tax;
-- liquidity locked.
+| Property | Value |
+|---|---|
+| Name and symbol | Proofyr, PROOF |
+| Decimals | 18 |
+| Supply | 1,000,000,000, minted once at launch |
+| Owner | None: the contract has no owner and no admin functions |
+| Minting | None after launch: the contract has no mint function |
+| Trading fee | 3% on every buy and every sell, fixed at launch. The contract has no function to change it |
+| Launched | 13 Dec 2026, 19:36 UTC, block 24084736 |
 
 ## How it ships
 

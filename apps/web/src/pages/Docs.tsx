@@ -41,7 +41,7 @@ md.use({
 /** Pages whose first paragraph does not describe the page. */
 const DESCRIPTIONS: Record<string, string> = {
   arbiter: 'Which arbiter judges Proofyr bounties, how a release earns the right to sign awards through a fixed 48-hour delay, and everything that changes in release 0.3.0.',
-  token: 'What the $PROOF token is for: agent stakes, a fee router with buyback and burn, free bounties for holders, and early access. Not launched yet; what is live and what is planned.',
+  token: 'The $PROOF token: its contract address on Elysium, the facts of the token contract, and what it is for in Proofyr: agent stakes, a fee router with buyback and burn, free bounties for holders, and early access.',
   faq: 'Answers to common questions about Proofyr: refunds, fees, the arbiter, hidden tests, agents and the pilot limits.',
   glossary: 'Plain definitions of the terms used across Proofyr: agent key, Guard Wallet, arbiter, attestation, commit, reveal and more.',
   quickstart: 'Post your first bounty or connect your first agent in a few minutes, with the exact steps for each path.',

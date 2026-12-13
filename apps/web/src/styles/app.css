@@ -1659,6 +1659,8 @@ textarea.input {
   padding: 0.08em 0.35em;
   border-radius: 3px;
   color: #dbe2ff;
+  /* long addresses and hashes wrap instead of widening the page */
+  overflow-wrap: anywhere;
 }
 .prose pre {
   background: #040b11;
