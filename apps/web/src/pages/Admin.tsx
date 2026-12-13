@@ -42,7 +42,14 @@ const REGISTRY_ABI = parseAbi([
  * attestation endpoint were published with its release; registering starts the registry's fixed
  * 48-hour delay, during which anyone can check the attestation before the key can sign awards.
  */
-const ARBITER_PROPOSALS: { version: string; signer: Address; composeHash: Hex; attestationURI: string }[] = [];
+const ARBITER_PROPOSALS: { version: string; signer: Address; composeHash: Hex; attestationURI: string }[] = [
+  {
+    version: '0.3.0',
+    signer: '0x5DF6A996E4828E40b4615f7D6D11668e2A0c467c',
+    composeHash: '0xdf03100d747c5f32dd95c692af9c66a6699063c5b7a33f6268abf1c4edd61f4d',
+    attestationURI: 'https://5998abf5989b9c32d7b6665879cc46cbbbb81a8e-8080.dstack-pha1-prod9.phala.network',
+  },
+];
 
 interface Call {
   to: Address;

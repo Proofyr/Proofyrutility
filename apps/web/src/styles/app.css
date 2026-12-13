@@ -4141,6 +4141,10 @@ main,
 .admin-why {
   margin-top: 1rem;
 }
+/* addresses, hashes and URLs in an action's text break anywhere rather than widen the page */
+.admin-action > p {
+  overflow-wrap: anywhere;
+}
 .admin-calls {
   margin: 1rem 0 0;
   padding-left: 1.1rem;

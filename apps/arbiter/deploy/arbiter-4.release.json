@@ -1,0 +1,10 @@
+{
+  "arbiterImage": "docker.io/utilityproject/proofyr-arbiter@sha256:38c3a7d4a6a45fb99c3823ceb7f91f479cdf5a649f2319b4d647858a82cf9d95",
+  "chainId": 99901,
+  "rpcUrl": "https://rpc.elysium.kinetiq.xyz",
+  "escrowAddress": "0x397347Be169CC719C86F52398573DFfbD5bA7914",
+  "escrowDeployBlock": 23342966,
+  "allowedImages": [
+    "docker.io/utilityproject/proofyr-sandbox-foundry@sha256:fcb0465b2790c561111a863eada31af7c2f721d678e60a6126eaa2ec609ca342"
+  ]
+}
