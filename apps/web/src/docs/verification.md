@@ -1,6 +1,6 @@
 # Verifying the arbiter
 
-"The judge is honest" should be something you can check, not something we say. This page explains what the [Verify page](/verify) and the SDK check, and why each check matters.
+"The judge is honest" should be something you can check, not something we say. This page explains what the [Verify page](/verify) and the SDK check, and why each check matters. Which arbiter release is live, and how a new one is registered, is on [The arbiter](/docs/arbiter).
 
 ## What a TEE gives us
 

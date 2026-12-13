@@ -3,7 +3,9 @@
 // so the poster cannot change the rules after workers start.
 
 import { keccak256, toBytes, isAddress, type Hex, type Address } from 'viem';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { canonicalJson } from './canonical.ts';
+import { toHex, utf8 } from './bytes.ts';
 import type { SealedBox } from './seal.ts';
 
 /** path -> file content, base64 */
@@ -126,6 +128,10 @@ export function validateTerms(t: unknown): TaskTerms {
   if (typeof x.escrow !== 'string' || !isAddress(x.escrow, { strict: false })) throw new TermsError('terms.escrow invalid');
   if (typeof x.image !== 'string' || !PINNED_IMAGE.test(x.image)) throw new TermsError('terms.image must be pinned by digest (name@sha256:...)');
   assertFileMap(x.workspace, 'terms.workspace');
+  for (const p of Object.keys(x.workspace)) {
+    if (p === HIDDEN_DIR.slice(0, -1) || p.startsWith(HIDDEN_DIR)) throw new TermsError(`terms.workspace may not use the hidden tests directory: ${p}`);
+  }
+  assertNoPathConflicts(Object.keys(x.workspace), 'terms.workspace');
 
   if (!Array.isArray(x.editable) || x.editable.length === 0 || x.editable.length > 50) throw new TermsError('terms.editable must be a non-empty list');
   for (const p of x.editable) {
@@ -171,5 +177,78 @@ export function validateSolution(s: unknown, terms: TaskTerms): SolutionV1 {
       throw new TermsError(`solution writes outside editable paths: ${p}`);
     }
   }
+  // a path that is a file on one side and a directory on the other could never be written
+  assertNoPathConflicts([...Object.keys(terms.workspace), ...Object.keys(x.files)], 'solution');
   return x as unknown as SolutionV1;
+}
+
+/** Refuse a set of paths where one is a file and also a directory of another (`a` and `a/b`). */
+export function assertNoPathConflicts(paths: Iterable<string>, what: string): void {
+  const files = new Set(paths);
+  for (const p of files) {
+    const segs = p.split('/');
+    for (let i = 1; i < segs.length; i++) {
+      const dir = segs.slice(0, i).join('/');
+      if (files.has(dir)) throw new TermsError(`${what}: ${dir} is both a file and a directory`);
+    }
+  }
+}
+
+// ------------------------------------------------------- sealed payloads
+
+/**
+ * Hidden tests, version 2: salted, so the public `hidden.sha256` cannot confirm guesses of the
+ * tests, and bound to the poster, so a copy of the terms on another task does not open them.
+ * Version 1 is the bare FileMap; arbiters accept both.
+ */
+export interface HiddenPayloadV2 {
+  v: 2;
+  /** random 32 bytes, hex */
+  salt: Hex;
+  /** the address that creates the task on-chain */
+  poster: Address;
+  files: FileMap;
+}
+
+/** sha256 of the canonical JSON: what `terms.hidden.sha256` declares for either version. */
+export function hiddenDigest(payload: FileMap | HiddenPayloadV2): Hex {
+  return `0x${toHex(sha256(utf8(canonicalJson(payload))))}`;
+}
+
+/** Read what `terms.hidden.sealed` opened to: the files, and the poster they are bound to (v2). */
+export function parseHiddenPayload(raw: unknown): { files: FileMap; poster: Address | null; digest: Hex } {
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw) && (raw as Record<string, unknown>).v === 2) {
+    const x = raw as Record<string, unknown>;
+    if (Object.keys(x).sort().join(',') !== 'files,poster,salt,v') throw new TermsError('hidden tests: bad shape');
+    if (typeof x.salt !== 'string' || !/^0x[0-9a-f]{64}$/.test(x.salt)) throw new TermsError('hidden tests: salt must be 32 bytes hex');
+    if (typeof x.poster !== 'string' || !isAddress(x.poster, { strict: false })) throw new TermsError('hidden tests: poster must be an address');
+    assertFileMap(x.files, 'hidden tests');
+    assertNoPathConflicts(Object.keys(x.files), 'hidden tests');
+    return { files: x.files, poster: x.poster as Address, digest: hiddenDigest(x as unknown as HiddenPayloadV2) };
+  }
+  assertFileMap(raw, 'hidden tests');
+  assertNoPathConflicts(Object.keys(raw), 'hidden tests');
+  return { files: raw, poster: null, digest: hiddenDigest(raw) };
+}
+
+/**
+ * A submission, version 2: the salt travels inside the sealed box instead of next to it.
+ * Version 1 is the bare SolutionV1 with the salt sent alongside; arbiters accept both.
+ */
+export interface SubmissionPayloadV2 {
+  v: 2;
+  solution: SolutionV1;
+  /** the 32-byte salt of the on-chain commitment, hex */
+  salt: Hex;
+}
+
+/** Read what a sealed submission opened to: the solution, and its salt when it was sealed in (v2). */
+export function parseSubmissionPayload(raw: unknown, terms: TaskTerms): { solution: SolutionV1; salt: Hex | null } {
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw) && (raw as Record<string, unknown>).v === 2) {
+    const x = raw as Record<string, unknown>;
+    if (Object.keys(x).sort().join(',') !== 'salt,solution,v') throw new TermsError('submission: bad shape');
+    if (typeof x.salt !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(x.salt)) throw new TermsError('submission: salt must be 32 bytes hex');
+    return { solution: validateSolution(x.solution, terms), salt: x.salt.toLowerCase() as Hex };
+  }
+  return { solution: validateSolution(raw, terms), salt: null };
 }

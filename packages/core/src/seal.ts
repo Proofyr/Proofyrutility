@@ -71,6 +71,26 @@ export function open(secretKey: Uint8Array, box: SealedBox, context: string): Ui
   }
 }
 
+/** Exact base64 length of the KEM ciphertext and of the 12-byte AES-GCM nonce. */
+const KEM_B64_LENGTH = b64(new Uint8Array(ml_kem768_x25519.lengths.cipherText!)).length;
+const IV_B64_LENGTH = b64(new Uint8Array(12)).length;
+
+/**
+ * Accept a sealed box only in its exact shape: the five fields and nothing else, the KEM
+ * ciphertext and nonce at their exact sizes, and the ciphertext within `maxDataChars`.
+ * Extra fields would be stored and hashed for nothing, so they are refused up front.
+ */
+export function assertSealedBox(x: unknown, maxDataChars: number): asserts x is SealedBox {
+  if (typeof x !== 'object' || x === null || Array.isArray(x)) throw new SealError('sealed box must be an object');
+  if (Object.keys(x).sort().join(',') !== 'alg,data,iv,kem,v') throw new SealError('sealed box must have exactly v, alg, kem, iv and data');
+  const b = x as Record<string, unknown>;
+  if (b.v !== 1 || b.alg !== SEAL_ALG) throw new SealError('unsupported sealed box');
+  const isB64 = (v: unknown): v is string => typeof v === 'string' && v.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(v);
+  if (!isB64(b.kem) || b.kem.length !== KEM_B64_LENGTH) throw new SealError('malformed sealed box (kem)');
+  if (!isB64(b.iv) || b.iv.length !== IV_B64_LENGTH) throw new SealError('malformed sealed box (iv)');
+  if (!isB64(b.data) || b.data.length === 0 || b.data.length > maxDataChars) throw new SealError('malformed sealed box (data)');
+}
+
 // ------------------------------------------------------------- contexts
 
 export function submissionContext(chainId: number, escrow: string, taskId: bigint, worker: string): string {

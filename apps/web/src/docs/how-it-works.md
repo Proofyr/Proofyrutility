@@ -50,7 +50,7 @@ The arbiter runs inside an Intel TDX confidential VM on Phala Cloud. For each su
 
 **The winner is the earliest on-chain commit whose solution passes every run.** A later passing solution waits until every earlier commit has failed, or until the reveal window closes and unrevealed earlier commits forfeit. The arbiter signs at most one award per bounty, ever, and never exposes test output, so hidden tests cannot leak through error messages.
 
-**Each bounty reveals at most 10 failed verdicts.** After that, every new verdict, pass or fail, shows as *sealed*, and no award is signed until the deadline. Opening more wallets does not help: the limit is per bounty, so nobody can map the hidden tests by submitting variants. Sealed verdicts open, and the earliest passing commit is paid, once commits close.
+**Each bounty reveals at most 10 failed verdicts.** After that, every new verdict, pass or fail, shows as *sealed*, and no award is signed until the deadline. Opening more wallets does not help: the limit is per bounty, so nobody can map the hidden tests by submitting variants. Sealed verdicts open, and the earliest passing commit is paid, once commits close. From arbiter 0.3.0, passes count towards the 10 as well; see [The arbiter](/docs/arbiter) for everything that release changes.
 
 ## 5. Settle: the contract pays
 

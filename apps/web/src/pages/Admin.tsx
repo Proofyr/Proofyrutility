@@ -32,6 +32,18 @@ const OWNABLE_ABI = parseAbi([
   'function guardian() view returns (address)',
   'function feeRecipient() view returns (address)',
 ]);
+const REGISTRY_ABI = parseAbi([
+  'function proposeArbiter(address signer, bytes32 composeHash, string attestationURI)',
+  'function getArbiter(address signer) view returns ((bytes32 composeHash, uint64 activatesAt, bool revoked, string attestationURI))',
+]);
+
+/**
+ * Arbiter releases to register. Each one is a TEE app whose signer key, compose hash and public
+ * attestation endpoint were published with its release; registering starts the registry's fixed
+ * 48-hour delay, during which anyone can check the attestation before the key can sign awards.
+ */
+const ARBITER_PROPOSALS: { version: string; signer: Address; composeHash: Hex; attestationURI: string }[] = [];
+
 interface Call {
   to: Address;
   label: string;
@@ -64,6 +76,19 @@ function actionsFor(cfg: Config): Action[] {
       done: async () => (await Promise.all(contracts.map((c) => read(c.address, 'owner')))).every((a) => a === ADMIN_SAFE),
       waiting: 'The handover has not been started from the current owner yet.',
     },
+    ...ARBITER_PROPOSALS.map((p): Action => ({
+      id: `propose-arbiter-${p.version}`,
+      title: `Register arbiter ${p.version}`,
+      body: `Proposes signer ${p.signer} with compose hash ${p.composeHash.slice(0, 10)}…${p.composeHash.slice(-6)} in the Arbiter registry. It can sign awards only after the registry's fixed 48-hour delay, and anyone can check its attestation at ${p.attestationURI} meanwhile.`,
+      calls: [{
+        to: cfg.registry,
+        label: `Arbiter registry: proposeArbiter(${p.signer.slice(0, 8)}…, ${p.composeHash.slice(0, 10)}…)`,
+        data: encodeFunctionData({ abi: REGISTRY_ABI, functionName: 'proposeArbiter', args: [p.signer, p.composeHash, p.attestationURI] }),
+      }],
+      ready: async () => (await read(cfg.registry, 'owner')) === ADMIN_SAFE,
+      done: async () => (await pub.readContract({ address: cfg.registry, abi: REGISTRY_ABI, functionName: 'getArbiter', args: [p.signer] })).activatesAt !== 0n,
+      waiting: 'The Safe does not own the Arbiter registry.',
+    })),
   ];
 }
 

@@ -8,7 +8,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { readFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -19,8 +19,8 @@ import {
 import { privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 import {
-  canonicalJson, termsHash, sealJson, sealKeyPairFromSeed, submissionContext, hiddenTestsContext, solutionHash, commitmentOf,
-  type TaskTerms, type SolutionV1, type FileMap,
+  canonicalJson, termsHash, sealJson, sealKeyPairFromSeed, submissionContext, hiddenTestsContext, solutionHash, commitmentOf, hiddenDigest,
+  type TaskTerms, type SolutionV1, type FileMap, type HiddenPayloadV2,
 } from '@proofyr/core';
 import { loadConfig } from '../src/config.ts';
 import { loadKeys, type ArbiterKeys } from '../src/keys.ts';
@@ -118,6 +118,7 @@ before(async () => {
   const store = new Store(cfg.dataDir);
   await store.init();
   engine = new Engine({ cfg, keys, chain: new ViemEscrowView(rpc, escrow, 0n), runner: new ProcessRunner(), store, composeHash: null });
+  engine.decideCacheMs = 0; // these tests move chain time between calls
   server = createArbiterServer(engine, null);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   api = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -136,9 +137,13 @@ const PUBLIC_TEST = `const add=require('./src/add.js');const assert=require('ass
 const HIDDEN_TEST = `const add=require('../src/add.js');const assert=require('assert');assert.strictEqual(add(-4,10),6);assert.strictEqual(add(1000,1),1001);`;
 const RUNNER = `require('./test.js');const fs=require('fs');if(fs.existsSync('.proofyr-hidden/hidden.test.js'))require('./.proofyr-hidden/hidden.test.js');`;
 
-function makeTerms(sealPk: Uint8Array, over: Partial<TaskTerms> = {}): TaskTerms {
+function makeTerms(sealPk: Uint8Array, over: Partial<TaskTerms> = {}, boundTo?: Address): TaskTerms {
   const nonce = `0x${randomBytes(32).toString('hex')}` as Hex;
-  const hidden: FileMap = { 'hidden.test.js': b64(HIDDEN_TEST) };
+  const files: FileMap = { 'hidden.test.js': b64(HIDDEN_TEST) };
+  // v2 hidden tests: salted and bound to the poster
+  const hidden: FileMap | HiddenPayloadV2 = boundTo
+    ? { v: 2, salt: `0x${randomBytes(32).toString('hex')}` as Hex, poster: boundTo, files }
+    : files;
   return {
     v: 1, kind: 'tests-pass', title: 'Fix add()', description: 'add(a,b) must return a+b',
     chainId: foundry.id, escrow,
@@ -148,7 +153,7 @@ function makeTerms(sealPk: Uint8Array, over: Partial<TaskTerms> = {}): TaskTerms
     test: { command: ['node', 'run-tests.js'], timeoutSec: 30, memoryMb: 256, cpus: 1, runs: 2 },
     hidden: {
       sealed: sealJson(sealPk, hidden, hiddenTestsContext(nonce)),
-      sha256: `0x${createHash('sha256').update(canonicalJson(hidden)).digest('hex')}`,
+      sha256: boundTo ? hiddenDigest(hidden) : `0x${createHash('sha256').update(canonicalJson(hidden)).digest('hex')}`,
     },
     nonce,
     ...over,
@@ -164,13 +169,15 @@ async function createTask(terms: TaskTerms): Promise<bigint> {
   return id;
 }
 
-async function commitAndSubmit(who: 'alice' | 'bob' | 'carol', taskId: bigint, code: string, opts: { submit?: boolean } = {}) {
-  const solution: SolutionV1 = { v: 1, files: { 'src/add.js': b64(code) } };
+async function commitAndSubmit(who: 'alice' | 'bob' | 'carol', taskId: bigint, code: string, opts: { submit?: boolean; saltInside?: boolean; files?: FileMap } = {}) {
+  const solution: SolutionV1 = { v: 1, files: opts.files ?? { 'src/add.js': b64(code) } };
   const salt = `0x${randomBytes(32).toString('hex')}` as Hex;
   const commitment = commitmentOf(taskId, acct[who].address, solutionHash(solution), salt);
   await write(who, escrow, ESCROW_ABI(), 'commit', [taskId, commitment]);
-  const sealed = sealJson(keys.seal.publicKey, solution, submissionContext(foundry.id, escrow, taskId, acct[who].address));
-  const body = { worker: acct[who].address, salt, sealed };
+  const ctx = submissionContext(foundry.id, escrow, taskId, acct[who].address);
+  // v2: the salt travels inside the sealed box and not next to it
+  const sealed = opts.saltInside ? sealJson(keys.seal.publicKey, { v: 2, solution, salt }, ctx) : sealJson(keys.seal.publicKey, solution, ctx);
+  const body = opts.saltInside ? { worker: acct[who].address, sealed } : { worker: acct[who].address, salt, sealed };
   const res = opts.submit === false ? null : await call(`/tasks/${taskId}/submissions`, body);
   return { commitment, body, res };
 }
@@ -295,8 +302,10 @@ test('anti-probing: after the feedback budget, verdicts stay sealed and no award
   assert.equal(early.status, 404);
   assert.equal(early.json.reason, 'verdicts are sealed until the deadline');
 
-  // once commits are closed the earliest passing commit is awarded and verdicts open
+  // once commits are closed the sealed submissions are judged (not before: no timing to observe),
+  // the earliest passing commit is awarded and verdicts open
   await warp(86_400 + 1);
+  await engine.processQueue();
   const decided = await call(`/tasks/${id}/decide`, {});
   assert.equal(decided.json.state, 'awarded');
   assert.equal(decided.json.award.worker, acct.carol.address);
@@ -304,4 +313,83 @@ test('anti-probing: after the feedback budget, verdicts stay sealed and no award
   const opened = view.json.submissions.filter((s: any) => s.worker === acct.carol.address).map((s: any) => s.status);
   assert.deepEqual(opened, ['failed', 'passed']);
   await write('carol', escrow, ESCROW_ABI(), 'settle', [id, decided.json.award.worker, decided.json.award.commitment, decided.json.award.resultHash, decided.json.award.signature]);
+});
+
+test('a copy of the terms on another task is refused, so the feedback budget cannot be multiplied', async () => {
+  const terms = makeTerms(keys.seal.publicKey);
+  await createTask(terms);
+  const clone = await createTaskRaw(terms); // same termsHash: the escrow allows it
+  const reg = await call(`/tasks/${clone}/terms`, terms);
+  assert.equal(reg.status, 409, JSON.stringify(reg.json));
+  assert.match(reg.json.error, /already registered/);
+});
+
+test('v2 hidden tests open only for the poster they are bound to; a v2 submission carries its salt sealed', async () => {
+  const foreign = makeTerms(keys.seal.publicKey, {}, acct.alice.address);
+  const fid = await createTaskRaw(foreign);
+  const refused = await call(`/tasks/${fid}/terms`, foreign);
+  assert.equal(refused.status, 422);
+  assert.match(refused.json.error, /different poster/);
+
+  const id = await createTask(makeTerms(keys.seal.publicKey, {}, acct.poster.address));
+  const s = await commitAndSubmit('bob', id, 'module.exports=(a,b)=>a+b;', { saltInside: true });
+  assert.equal(s.res!.status, 202, JSON.stringify(s.res!.json));
+  await engine.processQueue();
+  const award = await call(`/tasks/${id}/award`);
+  assert.equal(award.status, 200, JSON.stringify(award.json));
+  assert.equal(award.json.worker, acct.bob.address);
+});
+
+test('a solution whose paths clash with the workspace is refused up front and cannot block the task', async () => {
+  const id = await createTask(makeTerms(keys.seal.publicKey));
+  const clash = await commitAndSubmit('alice', id, '', { files: { 'src/add.js/x': b64('boom') } });
+  assert.equal(clash.res!.status, 422);
+  assert.match(clash.res!.json.error, /both a file and a directory/);
+  // the clashing commit never revealed; the honest one after it wins once the reveal window ends
+  await commitAndSubmit('bob', id, 'module.exports=(a,b)=>a+b;');
+  await engine.processQueue();
+  assert.equal((await call(`/tasks/${id}/decide`, {})).json.state, 'pending');
+  await warp(86_400 + REVEAL_WINDOW + 1);
+  const decided = await call(`/tasks/${id}/decide`, {});
+  assert.equal(decided.json.state, 'awarded');
+  assert.equal(decided.json.award.worker, acct.bob.address);
+});
+
+test('after the deadline every submission is screened first: slow junk committed early cannot hide a later pass', async () => {
+  engine.screenTimeoutSec = 1;
+  try {
+    const terms = makeTerms(keys.seal.publicKey);
+    const id = await createTask({ ...terms, test: { ...terms.test, timeoutSec: 4, runs: 1 } });
+    // alice commits first with code that never finishes; bob commits the honest fix after her
+    await commitAndSubmit('alice', id, 'module.exports=()=>{for(;;){}};', { submit: true });
+    await commitAndSubmit('bob', id, 'module.exports=(a,b)=>a+b;');
+    await warp(86_400 + 1); // past the deadline: screening starts
+    await engine.processQueue();
+    const status = await call(`/tasks/${id}`);
+    const byWorker = Object.fromEntries(status.json.submissions.map((s: any) => [s.worker, s]));
+    assert.equal(byWorker[acct.bob.address].status, 'passed');
+    assert.equal(byWorker[acct.alice.address].status, 'failed', 'the slow one gets its full run after the screen');
+    const decided = await call(`/tasks/${id}/decide`, {});
+    assert.equal(decided.json.state, 'awarded');
+    assert.equal(decided.json.award.worker, acct.bob.address);
+    // every judged sealed box is gone
+    const dir = join((engine.store as unknown as { root: string }).root, 'subs', id.toString());
+    const left = existsSync(dir) ? readdirSync(dir) : [];
+    assert.deepEqual(left, []);
+  } finally {
+    engine.screenTimeoutSec = 60;
+  }
+});
+
+test('garbage sent in a worker\'s name never spends that worker\'s submission budget', async () => {
+  const id = await createTask(makeTerms(keys.seal.publicKey));
+  const real = await commitAndSubmit('bob', id, 'module.exports=(a,b)=>a+b;', { submit: false });
+  // sealed for another worker: opens for nobody but alice, so every one of these is refused
+  const forged = sealJson(keys.seal.publicKey, { v: 1, files: { 'src/add.js': b64('x') } }, submissionContext(foundry.id, escrow, id, acct.alice.address));
+  for (let i = 0; i < 25; i++) {
+    const r = await call(`/tasks/${id}/submissions`, { worker: acct.bob.address, salt: real.body.salt, sealed: forged });
+    assert.equal(r.status, 422, JSON.stringify(r.json));
+  }
+  const ok = await call(`/tasks/${id}/submissions`, real.body);
+  assert.equal(ok.status, 202, JSON.stringify(ok.json));
 });

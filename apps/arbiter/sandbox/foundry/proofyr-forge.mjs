@@ -6,8 +6,13 @@
 //   2. if the poster sealed hidden tests, at least one of them ran and passed;
 //   3. no source outside the test tree mentions the cheatcode address, "hevm cheat code" or forge-std
 //      (so solution code cannot reach Foundry's cheatcodes by name);
-//   4. at run time, cheatcodes were called only by contracts compiled from the test tree or forge-std.
-//      Solution code calling vm.store / vm.prank / vm.mockCall to fake a pass is rejected.
+//   4. at run time, cheatcodes were called only from code compiled from the test tree or forge-std
+//      AND deployed, within the same test, by forge itself or by such code. "Who" is read from the
+//      trace tree (the frame that ran the call), never from the reported caller, so vm.prank and
+//      delegatecall change nothing. Solution code calling vm.store / vm.prank / vm.mockCall to fake
+//      a pass is rejected, and so is solution code that deploys a copy of test bytecode to call
+//      cheatcodes for it. (Contracts placed with vm.etch were never deployed, so they cannot call
+//      cheatcodes either.)
 //
 // Hidden tests arrive in .proofyr-hidden/ and are copied to <test>/proofyr-hidden/ so forge compiles them.
 // Arguments are passed through to `forge test` (for example --match-contract).
@@ -17,6 +22,8 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symli
 import { join, relative, sep } from 'node:path';
 
 const CHEATS = '0x7109709ecfa91a80626ff3989d68f67f5b1dd12d';
+/** forge's CREATE2 deployer: `new X{salt: s}()` in a test deploys through it */
+const CREATE2_DEPLOYER = '0x4e59b44847b379578588920ca78fbf26c0b4956c';
 const MAX_JSON = 256 * 1024 * 1024;
 const root = process.cwd();
 const say = (m) => process.stdout.write(`proofyr-forge: ${m}\n`);
@@ -77,7 +84,10 @@ function scan(dir) {
 scan(root);
 
 // ---- run the tests
-const args = ['test', '--json', '-vvvv', ...process.argv.slice(2)];
+const extra = process.argv.slice(2);
+// FFI would let test code run programs; the environment turns it off and no argument may turn it on
+if (extra.some((a) => /^--ffi(=|$)/.test(a))) die(1, '--ffi is not allowed');
+const args = ['test', '--json', '-vvvv', ...extra];
 const child = spawn('forge', args, { stdio: ['ignore', 'pipe', 'pipe'] });
 const chunks = [];
 let size = 0;
@@ -148,28 +158,58 @@ const matches = (initcode, parts) => {
   }
   return true;
 };
-const sourceOf = new Map();
-const nodesOf = (t) => (t.traces ?? []).flatMap(([, arena]) => arena?.arena ?? []);
-for (const s of Object.values(results)) {
-  for (const t of Object.values(s.test_results ?? {})) {
-    for (const n of nodesOf(t)) {
-      const x = n.trace;
-      if (!x || !/^CREATE/.test(x.kind) || !x.success) continue;
-      const init = (x.data ?? '').toLowerCase().replace(/^0x/, '');
-      const hit = artifacts.find((a) => matches(init, a.parts));
-      sourceOf.set(x.address.toLowerCase(), hit ? hit.source : null);
-    }
-  }
-}
-const trusted = (src) => !!src && (src.startsWith(`${testDir}/`) || src.startsWith('lib/forge-std/') || src.startsWith('/opt/forge-std/'));
+const arenasOf = (t) => (t.traces ?? []).map(([, arena]) => arena?.arena ?? []).filter((a) => a.length);
+const sourceOfInit = (data) => {
+  const init = (data ?? '').toLowerCase().replace(/^0x/, '');
+  const hit = artifacts.find((a) => matches(init, a.parts));
+  return hit ? hit.source : null;
+};
+const testSource = (src) => !!src && (src.startsWith(`${testDir}/`) || src.startsWith('lib/forge-std/') || src.startsWith('/opt/forge-std/'));
 for (const [suite, s] of Object.entries(results)) {
   for (const [name, t] of Object.entries(s.test_results ?? {})) {
-    for (const n of nodesOf(t)) {
-      const x = n.trace;
-      if (!x || x.address?.toLowerCase() !== CHEATS) continue;
-      const caller = x.caller.toLowerCase();
-      const src = sourceOf.get(caller);
-      if (!trusted(src)) die(2, `rejected: ${src ?? `unknown contract ${caller}`} called a Foundry cheatcode during ${suite} ${name}. Only test code may.`);
+    const arenas = arenasOf(t);
+    if (!arenas.length) die(1, `no execution trace for ${suite} ${name}; cannot check cheatcode use`);
+    // Per test and in call order: what each address was created from, and from which code. Addresses
+    // repeat across tests (forge deploys at the same addresses every time), so nothing is shared.
+    const created = new Map();
+    const FORGE = 'forge';
+    const trusted = (addr, seen = new Set()) => {
+      const c = created.get(addr);
+      if (!c || !testSource(c.source) || seen.has(addr)) return false;
+      if (c.creator === FORGE) return true;
+      seen.add(addr);
+      return trusted(c.creator, seen);
+    };
+    for (const arena of arenas) {
+      const byIdx = new Map(arena.map((n) => [n.idx, n]));
+      // the code that ran a node: the address of its parent frame (forge itself at the root),
+      // looking through the CREATE2 deployer, which only forwards a test's salted deployment
+      const runBy = (n) => {
+        let p = n.parent;
+        while (p !== null && p !== undefined) {
+          const f = byIdx.get(p);
+          if (!f?.trace) return 'unknown';
+          const a = (f.trace.address ?? '').toLowerCase();
+          if (a !== CREATE2_DEPLOYER) return a;
+          p = f.parent;
+        }
+        return FORGE;
+      };
+      for (const n of arena) {
+        const x = n.trace;
+        if (!x) continue;
+        const addr = (x.address ?? '').toLowerCase();
+        if (/^CREATE/.test(x.kind)) {
+          if (x.success) created.set(addr, { source: sourceOfInit(x.data), creator: runBy(n) });
+          continue;
+        }
+        if (addr !== CHEATS) continue;
+        const by = runBy(n);
+        if (!trusted(by)) {
+          const src = created.get(by)?.source;
+          die(2, `rejected: ${src ?? `unknown contract ${by}`} called a Foundry cheatcode during ${suite} ${name}. Only test code may.`);
+        }
+      }
     }
   }
 }

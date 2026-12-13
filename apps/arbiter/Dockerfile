@@ -28,6 +28,6 @@ COPY packages/core/src packages/core/src
 COPY apps/arbiter/src apps/arbiter/src
 
 WORKDIR /app/apps/arbiter
-ENV ARBITER_VERSION=0.2.0 PROOFYR_MODE=tee RUNNER=docker DATA_DIR=/data WORK_ROOT=/var/proofyr-work PORT=8080
+ENV ARBITER_VERSION=0.3.0 PROOFYR_MODE=tee RUNNER=docker DATA_DIR=/data WORK_ROOT=/var/proofyr-work PORT=8080
 EXPOSE 8080
 CMD ["node", "src/main.ts"]

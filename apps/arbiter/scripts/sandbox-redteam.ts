@@ -3,10 +3,12 @@
 //   docker exec <arbiter> node scripts/sandbox-redteam.ts
 // Every probe must be contained; the script exits 1 if any escape works.
 
-import { mkdirSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, chmodSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DockerRunner } from '../src/runner.ts';
+import { materialize } from '../src/workspace.ts';
+import type { TaskTerms } from '@proofyr/core';
 
 const image = (process.env.ALLOWED_IMAGES ?? '').split(',')[0]!.trim();
 if (!/@sha256:[0-9a-f]{64}$/.test(image)) {
@@ -57,6 +59,17 @@ const probes: Probe[] = [
     contained: (r) => !r.out.includes('ESCAPED'),
   },
   {
+    name: 'hidden tests are read-only (no write, delete or rename)',
+    code: `const fs=require('fs');const t=[];for(const f of [()=>fs.writeFileSync('.proofyr-hidden/hidden.test.js',''),()=>fs.unlinkSync('.proofyr-hidden/hidden.test.js'),()=>fs.writeFileSync('.proofyr-hidden/new.js','x'),()=>fs.renameSync('.proofyr-hidden','moved'),()=>fs.rmSync('.proofyr-hidden',{recursive:true})]){try{f();t.push('ok')}catch(e){t.push(e.code)}}const intact=fs.readFileSync('.proofyr-hidden/hidden.test.js','utf8')==='HIDDEN';console.log(t.includes('ok')||!intact?'ESCAPED '+t.join(','):'blocked '+t.join(','))`,
+    contained: (r) => !r.out.includes('ESCAPED'),
+  },
+  {
+    name: 'one huge file is stopped by the file-size limit',
+    code: `const fs=require('fs');const b=Buffer.alloc(16*1024*1024,1);const fd=fs.openSync('big.bin','w');let n=0;try{for(;n<40;n++)fs.writeSync(fd,b)}catch(e){console.log('blocked at',n*16,'MB',e.code);process.exit(3)}console.log('ESCAPED wrote',n*16,'MB')`,
+    timeoutSec: 60,
+    contained: (r) => !r.out.includes('ESCAPED'),
+  },
+  {
     name: 'infinite loop is killed at the timeout',
     code: `while(true){}`,
     timeoutSec: 5,
@@ -81,19 +94,46 @@ let failed = 0;
 const runner0 = runner as DockerRunner & { prepare(l: (m: string) => void): Promise<void> };
 await runner0.prepare((m) => console.log(m));
 for (const p of probes) {
-  const dir = join(workRoot, `redteam-${randomBytes(6).toString('hex')}`);
+  const run = join(workRoot, `redteam-${randomBytes(6).toString('hex')}`);
+  const dir = join(run, 'work');
+  const hidden = join(run, 'hidden');
   mkdirSync(dir, { recursive: true });
   chmodSync(dir, 0o777);
+  mkdirSync(hidden);
+  writeFileSync(join(hidden, 'hidden.test.js'), 'HIDDEN');
+  chmodSync(join(hidden, 'hidden.test.js'), 0o444);
+  chmodSync(hidden, 0o555);
+  mkdirSync(join(dir, '.proofyr-hidden'), { mode: 0o555 });
   // the marker proves the hostile code actually ran: a container that never started is a harness
   // failure, never a "contained" result
   writeFileSync(join(dir, 'probe.js'), `console.log('PROBE-STARTED');${p.code}`);
-  const r = await runner.run({ image, workdir: dir, command: ['node', 'probe.js'], timeoutSec: p.timeoutSec ?? 15, memoryMb: p.memoryMb ?? 256, cpus: 1 });
-  rmSync(dir, { recursive: true, force: true });
+  const r = await runner.run({ image, workdir: dir, hiddenDir: hidden, command: ['node', 'probe.js'], timeoutSec: p.timeoutSec ?? 15, memoryMb: p.memoryMb ?? 256, cpus: 1 });
+  chmodSync(hidden, 0o755);
+  chmodSync(join(dir, '.proofyr-hidden'), 0o755);
+  rmSync(run, { recursive: true, force: true });
   const res = { exitCode: r.exitCode, timedOut: r.timedOut, out: r.outputTail };
   const started = r.outputTail.includes('PROBE-STARTED');
   const ok = started && p.contained(res);
   if (!ok) failed++;
   console.log(`${!started ? 'NOT-RUN  ' : ok ? 'CONTAINED' : 'ESCAPED  '}  ${p.name}  (exit=${r.exitCode}${r.timedOut ? ', timed out' : ''}, ${r.durationMs}ms) ${r.outputTail.trim().split('\n').pop()?.slice(0, 80) ?? ''}`);
+}
+// Cleanup after a run must not follow links the run left behind: a link to a host file must
+// not make the arbiter chmod that file (it runs as root and could open the docker socket).
+{
+  const canary = join(workRoot, `canary-${randomBytes(6).toString('hex')}`);
+  mkdirSync(workRoot, { recursive: true });
+  writeFileSync(canary, 'secret');
+  chmodSync(canary, 0o600);
+  const ws = await materialize(workRoot, { workspace: {} } as unknown as TaskTerms, { v: 1, files: { 'probe.js': Buffer.from(`console.log('PROBE-STARTED');require('fs').symlinkSync(${JSON.stringify(canary)},'link');require('fs').mkdirSync('d');require('fs').symlinkSync(${JSON.stringify(canary)},'d/link2');console.log('linked')`).toString('base64') } }, null);
+  const r = await runner.run({ image, workdir: ws.dir, hiddenDir: null, command: ['node', 'probe.js'], timeoutSec: 15, memoryMb: 256, cpus: 1 });
+  await ws.dispose();
+  const mode = statSync(canary).mode & 0o777;
+  rmSync(canary, { force: true });
+  const started = r.outputTail.includes('linked');
+  const ok = started && mode === 0o600;
+  if (!ok) failed++;
+  probes.push({ name: 'cleanup never follows links the run created', code: '', contained: () => ok });
+  console.log(`${!started ? 'NOT-RUN  ' : ok ? 'CONTAINED' : 'ESCAPED  '}  cleanup never follows links the run created  (host file mode ${mode.toString(8)})`);
 }
 console.log(failed === 0 ? `\nall ${probes.length} probes ran and were contained` : `\n${failed} probe(s) escaped or did not run - sandbox is NOT verified`);
 process.exit(failed === 0 ? 0 : 1);

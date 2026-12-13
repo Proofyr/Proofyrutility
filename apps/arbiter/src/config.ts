@@ -72,6 +72,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (mode === 'tee') {
     if (cfg.runner !== 'docker') throw new ConfigError('tee mode requires RUNNER=docker');
     if (cfg.devSeed) throw new ConfigError('DEV_SEED is forbidden in tee mode');
+    // an empty list would let terms name any pinned image, pulled over the network
+    if (cfg.allowedImages.length === 0) throw new ConfigError('tee mode requires ALLOWED_IMAGES');
+    if (!cfg.allowedImages.every((i) => /^[a-z0-9][a-z0-9._\-/:]*@sha256:[a-f0-9]{64}$/.test(i))) throw new ConfigError('ALLOWED_IMAGES must be pinned by digest');
   } else if (!cfg.devSeed || !/^0x[0-9a-fA-F]{64}$/.test(cfg.devSeed)) {
     throw new ConfigError('dev mode requires DEV_SEED (32 bytes hex)');
   }

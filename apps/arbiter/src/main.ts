@@ -39,7 +39,7 @@ async function main() {
     cfg,
     keys,
     chain: new ViemEscrowView(cfg.rpcUrl, cfg.escrow, cfg.escrowDeployBlock),
-    runner: cfg.runner === 'docker' ? new DockerRunner(cfg.allowedImages) : new ProcessRunner(),
+    runner: cfg.runner === 'docker' ? new DockerRunner(cfg.allowedImages, 'docker', cfg.workRoot) : new ProcessRunner(),
     store,
     composeHash,
   });
@@ -57,18 +57,21 @@ async function main() {
     console.log(`[arbiter] ${cfg.mode} v${cfg.version} signer=${keys.signer.address} chain=${cfg.chainId} escrow=${cfg.escrow} on :${cfg.port}`);
   });
 
+  // One tick at a time: a long judging round never overlaps the next tick.
+  let running = false;
   const tick = async () => {
+    if (running) return;
+    running = true;
     try {
-      await engine.processQueue();
-      for (const id of await store.list()) {
-        const rec = await store.get(id);
-        if (rec && !rec.award) await engine.decide(BigInt(id)).catch(() => undefined);
-      }
+      await engine.processQueue().catch((e) => console.error('[arbiter] queue error', (e as Error).message));
+      await engine.maintain();
     } catch (e) {
-      console.error('[arbiter] loop error', e);
+      console.error('[arbiter] loop error', (e as Error).message);
+    } finally {
+      running = false;
     }
   };
-  const timer = setInterval(tick, cfg.pollIntervalMs);
+  const timer = setInterval(() => void tick(), cfg.pollIntervalMs);
   const stop = () => { clearInterval(timer); server.close(() => process.exit(0)); };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);

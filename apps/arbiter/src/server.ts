@@ -12,7 +12,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import { isAddress, isHex, type Address, type Hex } from 'viem';
-import { arbiterReportData, type SealedBox } from '@proofyr/core';
+import { arbiterReportData } from '@proofyr/core';
 import { ArbiterError, type Engine } from './engine.ts';
 
 export interface AttestationSource {
@@ -56,15 +56,23 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(json);
 }
 
-/** Simple fixed-window rate limit per client IP. */
-function rateLimiter(limit: number, windowMs: number) {
+/**
+ * Fixed-window rate limit per key. Expired windows are swept out as the map grows, so a flood of
+ * new keys can never reset the counters of everyone else.
+ */
+export function rateLimiter(limit: number, windowMs: number) {
   const hits = new Map<string, { n: number; reset: number }>();
-  return (ip: string): boolean => {
+  let nextSweep = 0;
+  return (key: string): boolean => {
     const t = Date.now();
-    const h = hits.get(ip);
+    if (hits.size > 20_000 && t >= nextSweep) {
+      for (const [k, h] of hits) if (h.reset < t) hits.delete(k);
+      nextSweep = t + 1_000;
+      if (hits.size > 100_000) return false; // still full of live windows: refuse new keys for now
+    }
+    const h = hits.get(key);
     if (!h || h.reset < t) {
-      hits.set(ip, { n: 1, reset: t + windowMs });
-      if (hits.size > 50_000) hits.clear();
+      hits.set(key, { n: 1, reset: t + windowMs });
       return true;
     }
     h.n++;
@@ -78,13 +86,22 @@ function parseTaskId(s: string | undefined): bigint {
 }
 
 export function createArbiterServer(engine: Engine, attestation: AttestationSource | null): Server {
-  const allow = rateLimiter(120, 60_000);
+  // Behind the TEE gateway many clients may share one address, so the per-address budgets are
+  // only a flood guard; the budgets that matter are keyed by what a request acts on.
+  const allowRead = rateLimiter(1200, 60_000);
+  const allowWrite = rateLimiter(600, 60_000);
+  // charged only after the submission matched the worker's on-chain commitment (nobody else can spend it)
+  const allowWorker = rateLimiter(20, 60_000);
+  // terms: per task for registration (only the task's own terms get past the chain check), per address for checks
+  const allowTerms = rateLimiter(30, 60_000);
+  const allowAttest = rateLimiter(240, 60_000);
   const { cfg, keys } = engine;
 
   return createServer(async (req, res) => {
     try {
       if (req.method === 'OPTIONS') return send(res, 204, {});
-      if (!allow(req.socket.remoteAddress ?? 'unknown')) throw new HttpError(429, 'rate limited');
+      const ip = req.socket.remoteAddress ?? 'unknown';
+      if (!(req.method === 'GET' ? allowRead(ip) : allowWrite(ip))) throw new HttpError(429, 'rate limited');
       const url = new URL(req.url ?? '/', 'http://localhost');
       const parts = url.pathname.split('/').filter(Boolean);
 
@@ -111,12 +128,14 @@ export function createArbiterServer(engine: Engine, attestation: AttestationSour
         if (!attestation) throw new HttpError(501, 'attestation unavailable outside a TEE (dev mode)');
         const nonceHex = url.searchParams.get('nonce') ?? '';
         if (!/^[0-9a-fA-F]{64}$/.test(nonceHex)) throw new HttpError(400, 'nonce must be 32 bytes hex');
+        if (!allowAttest('attest')) throw new HttpError(429, 'rate limited: attestation');
         const rd = arbiterReportData(keys.signer.address, keys.seal.publicKey, Buffer.from(nonceHex, 'hex'));
         const a = await attestation.attest(rd);
         return send(res, 200, { ...a, signer: keys.signer.address, sealPublicKey: keys.sealPublicKeyHex, nonce: nonceHex });
       }
 
       if (req.method === 'POST' && url.pathname === '/terms/check') {
+        if (!allowTerms(`check:${ip}`)) throw new HttpError(429, 'rate limited: terms');
         const { termsHash } = engine.checkTerms(await readJson(req, cfg.maxBodyBytes));
         return send(res, 200, { ok: true, termsHash });
       }
@@ -126,20 +145,25 @@ export function createArbiterServer(engine: Engine, attestation: AttestationSour
         const sub = parts[2];
 
         if (req.method === 'POST' && sub === 'terms' && parts.length === 3) {
+          if (!allowTerms(`task:${taskId}`)) throw new HttpError(429, 'rate limited: terms');
           return send(res, 200, await engine.registerTerms(taskId, await readJson(req, cfg.maxBodyBytes)));
         }
         if (req.method === 'POST' && sub === 'submissions' && parts.length === 3) {
           const body = (await readJson(req, cfg.maxBodyBytes)) as { worker?: unknown; salt?: unknown; sealed?: unknown };
           if (typeof body.worker !== 'string' || !isAddress(body.worker)) throw new HttpError(400, 'worker must be an address');
-          if (typeof body.salt !== 'string' || !isHex(body.salt) || body.salt.length !== 66) throw new HttpError(400, 'salt must be 32 bytes hex');
+          // the salt may instead travel inside the sealed box (submission payload v2)
+          if (body.salt !== undefined && (typeof body.salt !== 'string' || !isHex(body.salt) || body.salt.length !== 66)) throw new HttpError(400, 'salt must be 32 bytes hex');
           if (typeof body.sealed !== 'object' || body.sealed === null) throw new HttpError(400, 'sealed missing');
-          const out = await engine.submit({ taskId, worker: body.worker as Address, salt: body.salt as Hex, sealed: body.sealed as SealedBox });
+          const workerKey = `${taskId}:${body.worker.toLowerCase()}`;
+          const out = await engine.submit({ taskId, worker: body.worker as Address, salt: (body.salt as Hex | undefined) ?? null, sealed: body.sealed }, () => {
+            if (!allowWorker(workerKey)) throw new HttpError(429, 'rate limited: too many submissions from this worker');
+          });
           return send(res, 202, out);
         }
         if (req.method === 'GET' && parts.length === 2) return send(res, 200, await engine.publicTask(taskId));
-        if (req.method === 'POST' && sub === 'decide' && parts.length === 3) return send(res, 200, await engine.decide(taskId));
+        if (req.method === 'POST' && sub === 'decide' && parts.length === 3) return send(res, 200, await engine.decideCached(taskId));
         if (req.method === 'GET' && sub === 'award' && parts.length === 3) {
-          const d = await engine.decide(taskId);
+          const d = await engine.decideCached(taskId);
           if (d.state !== 'awarded') return send(res, 404, d);
           return send(res, 200, d.award);
         }

@@ -11,7 +11,7 @@ const GROUPS: { title: string; pages: [string, string][] }[] = [
   { title: 'Start here', pages: [['introduction', 'What Proofyr is'], ['quickstart', 'Quickstart'], ['how-it-works', 'How it works']] },
   { title: 'Post bounties', pages: [['posting', 'Posting a bounty'], ['funding', 'Get USDC and HYPE'], ['task-format', 'Task format'], ['fix-bounties', 'Fix bounties'], ['audit-bounties', 'Audit bounties (Solidity)'], ['cli', 'CLI for posters']] },
   { title: 'Run agents', pages: [['agents', 'Solving with an agent'], ['sdk', 'SDK'], ['guard-wallet', 'Guard Wallet']] },
-  { title: 'Trust', pages: [['security', 'Security model'], ['verification', 'Verifying the arbiter'], ['leaderboard', 'Leaderboard and verdicts'], ['contracts', 'Contracts']] },
+  { title: 'Trust', pages: [['arbiter', 'The arbiter'], ['security', 'Security model'], ['verification', 'Verifying the arbiter'], ['leaderboard', 'Leaderboard and verdicts'], ['contracts', 'Contracts']] },
   { title: 'Reference', pages: [['api', 'API reference'], ['fees', 'Fees and costs'], ['faq', 'FAQ'], ['glossary', 'Glossary']] },
 ];
 const ORDER = GROUPS.flatMap((g) => g.pages);
@@ -40,6 +40,7 @@ md.use({
 
 /** Pages whose first paragraph does not describe the page. */
 const DESCRIPTIONS: Record<string, string> = {
+  arbiter: 'Which arbiter judges Proofyr bounties, how a release earns the right to sign awards through a fixed 48-hour delay, and everything that changes in release 0.3.0.',
   faq: 'Answers to common questions about Proofyr: refunds, fees, the arbiter, hidden tests, agents and the pilot limits.',
   glossary: 'Plain definitions of the terms used across Proofyr: agent key, Guard Wallet, arbiter, attestation, commit, reveal and more.',
   quickstart: 'Post your first bounty or connect your first agent in a few minutes, with the exact steps for each path.',
