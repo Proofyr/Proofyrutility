@@ -169,6 +169,7 @@ export function Layout() {
       <CursorAura />
       {!loc.pathname.startsWith("/docs") && <ScrollProgress />}
       <header className={`hdr${scrolled ? ' scrolled' : ''}`}>
+        <TokenBar />
         <div className="wrap">
           <Link to="/" className="brand" aria-label={`${BRAND} home`}>
             <Brandmark />
@@ -201,5 +202,37 @@ export function Layout() {
       <RouteCurtain />
       <Intro />
     </>
+  );
+}
+
+/** The $PROOF contract address, on top of every page, so nobody has to trust a copy of it elsewhere. */
+function TokenBar() {
+  const [done, setDone] = useState(false);
+  return (
+    <div className="ca-bar">
+      <span className="ca-name">$PROOF</span>
+      <span className="ca-label">CA</span>
+      <a className="mono ca-addr" href={explorerAddr(PROOF_TOKEN)} target="_blank" rel="noreferrer" title="View the $PROOF contract on the Elysium explorer">
+        <span className="ca-full">{PROOF_TOKEN}</span>
+        <span className="ca-short">{short(PROOF_TOKEN)}</span>
+      </a>
+      <button
+        type="button"
+        className="ca-copy"
+        aria-label="Copy the $PROOF contract address"
+        onClick={() => {
+          void navigator.clipboard?.writeText(PROOF_TOKEN).then(
+            () => {
+              setDone(true);
+              setTimeout(() => setDone(false), 1400);
+            },
+            () => {},
+          );
+        }}
+      >
+        {done ? 'Copied' : 'Copy'}
+      </button>
+      <Link to="/docs/token" className="ca-more">About the token</Link>
+    </div>
   );
 }
