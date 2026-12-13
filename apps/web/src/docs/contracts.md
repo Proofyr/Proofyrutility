@@ -68,7 +68,7 @@ Who holds these roles on Elysium:
 | Role | Holder |
 |---|---|
 | Owner of TaskEscrow, ArbiterRegistry, FeeRouter, BuybackBurner and FreeTaskPool | Admin Safe `0xe9fD5d6a6FA3f0e963c125819eD9188cb9423f3A`, a Safe 1.4.1 multisig that needs 2 of its 2 signers |
-| Fee recipient | The same admin Safe |
+| Fee recipient | FeeRouter `0x57E9065c990a6dE3cefDf438BC8c866E8c04E04E`, which splits every fee by contract (see [$PROOF token](/docs/token)) |
 | Guardian of all five | `0x2Bef6318621849C328EbfE40A2f5dd4CCB6A8573` (pause, revoke and cancel pending changes only) |
 
 The deployer key handed these roles over on 12 December 2026, after the contracts were redeployed under the Proofyr name. The [protocol admin page](/admin) reads the live owner, signers and any action waiting for approval straight from the chain.
