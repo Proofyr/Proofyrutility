@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { motion } from 'motion/react';
 import { fromBase64, fromUtf8, termsHash, type TaskTerms } from '@proofyr/core';
@@ -205,6 +205,12 @@ function Actions({ task, trust, judging, now, reload }: { task: TaskDetail; trus
   );
 }
 
+/** Lets a long camelCase name in the title wrap between its words (Shard|Manifest) on a phone. */
+function camelBreaks(title: string) {
+  const parts = title.split(/(?<=[a-z])(?=[A-Z])/);
+  return parts.map((part, i) => (i === 0 ? part : <Fragment key={i}><wbr />{part}</Fragment>));
+}
+
 export function Bounty() {
   const { id = '' } = useParams();
   const valid = /^\d{1,30}$/.test(id);
@@ -241,7 +247,7 @@ export function Bounty() {
             <span className={`status ${task.status}`}>{task.status === 'open' ? (task.deadline > now ? `Open, closes ${until(task.deadline, now)}` : 'Deadline passed') : task.status}</span>
             <span className="muted" style={{ fontSize: 'var(--t-xs)' }}>Bounty #{task.id}</span>
           </div>
-          <h1>{terms?.title ?? task.title ?? `Bounty #${task.id}`}</h1>
+          <h1>{camelBreaks(terms?.title ?? task.title ?? `Bounty #${task.id}`)}</h1>
           <div className="denom" style={{ marginTop: '.9rem' }}>
             {usdc(task.status === 'paid' ? task.payout ?? task.reward : task.reward)}
             <small>USDC {task.status === 'paid' ? 'paid' : 'reward'}</small>

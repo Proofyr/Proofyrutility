@@ -19,13 +19,16 @@ const ORDER = GROUPS.flatMap((g) => g.pages);
 const slugify = (s: string) =>
   s.toLowerCase().replace(/&[#\w]+;/g, '').replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 const stripTags = (s: string) => s.replace(/<[^>]+>/g, '');
+/** Lets a long camelCase name in a heading wrap between its words (Guard|Wallet|Factory) on a phone. */
+const camelBreaks = (html: string) => html.replace(/(^|>)([^<]+)/g, (_m, a: string, t: string) => a + t.replace(/([a-z])([A-Z])/g, '$1<wbr>$2'));
 
 const md = new Marked({ gfm: true });
 md.use({
   renderer: {
     heading({ tokens, depth }) {
-      const html = this.parser.parseInline(tokens);
-      const id = slugify(stripTags(html));
+      const raw = this.parser.parseInline(tokens);
+      const id = slugify(stripTags(raw));
+      const html = camelBreaks(raw);
       return depth === 1
         ? `<h1>${html}</h1>`
         : `<h${depth} id="${id}"><a class="anchor" href="#${id}" aria-hidden="true">#</a>${html}</h${depth}>`;
