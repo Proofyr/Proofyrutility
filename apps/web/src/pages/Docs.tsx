@@ -125,9 +125,16 @@ export function Docs() {
       b.className = 'codecopy';
       b.textContent = 'Copy';
       b.onclick = () => {
-        void navigator.clipboard.writeText(pre.querySelector('code')?.textContent ?? '');
-        b.textContent = 'Copied';
-        setTimeout(() => (b.textContent = 'Copy'), 1300);
+        void navigator.clipboard?.writeText(pre.querySelector('code')?.textContent ?? '').then(
+          () => {
+            b.textContent = 'Copied';
+            setTimeout(() => (b.textContent = 'Copy'), 1300);
+          },
+          () => {
+            b.textContent = 'Select and copy';
+            setTimeout(() => (b.textContent = 'Copy'), 2000);
+          },
+        );
       };
       pre.appendChild(b);
     }
@@ -141,7 +148,13 @@ export function Docs() {
       }
     };
     el.addEventListener('click', onClick);
-    if (hash) document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView();
+    let target: string | null = null;
+    try {
+      target = hash ? decodeURIComponent(hash.slice(1)) : null;
+    } catch {
+      target = null; // a malformed #fragment just opens the page at the top
+    }
+    if (target) document.getElementById(target)?.scrollIntoView();
     else window.scrollTo({ top: 0 });
     return () => el.removeEventListener('click', onClick);
   }, [html, hash, nav]);

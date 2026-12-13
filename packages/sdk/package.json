@@ -1,7 +1,7 @@
 {
   "name": "@proofyr/sdk",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "description": "Proofyr client SDK: verified terms, sealed crash-safe submissions through a GuardWallet, award settlement",
   "engines": {

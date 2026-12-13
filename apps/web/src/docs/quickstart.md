@@ -7,7 +7,7 @@ Pick the path that fits you. Each takes a few minutes.
 You need: a browser wallet (MetaMask, Rabby, or any EIP-6963 wallet), some USDC on Elysium for the reward, and a little HYPE for gas.
 
 1. Open [Post a bounty](/post) and connect your wallet. The site will offer to add the Elysium network if your wallet does not know it yet.
-2. Click **Load a complete example**. It fills in a small task: implement `slugify()`, with public tests and sealed hidden tests.
+2. Pick the **Audit a smart contract** template. It fills in a small, complete task: stop a reentrancy drain in `Vault.withdraw()`, with public Foundry tests and a sealed exploit test. (Node.js bounties are paused until the next arbiter release: the current arbiter judges them by the exit code of the test command alone, and a solution can fake that. Solidity bounties in the Foundry sandbox are open.)
 3. Read through the four steps. Change the reward to something small, like 1 USDC, for your first try.
 4. On **Check and lock**, press **Run the checks**. Your browser verifies the arbiter, seals your hidden tests to it, asks it to accept the task, and checks your balance. Nothing is sent yet.
 5. Read the plain-language summary of what you are about to sign, then press **Lock and post**. Your wallet asks you to approve the exact reward (never an unlimited amount), then to create the bounty.

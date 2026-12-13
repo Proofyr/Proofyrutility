@@ -1,18 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
-import { parseUnits, type Hex } from 'viem';
+import { formatUnits, parseUnits, type Hex } from 'viem';
 import type { TaskTerms } from '@proofyr/core';
 import { PostRefusedError, type PostPlan, type TaskDraft } from '@proofyr/sdk/poster';
 import { Seal } from '../components/Seal.tsx';
 import { Spinner } from '../components/bits.tsx';
-import { useWallet, walletError } from '../lib/wallet.tsx';
+import { useWallet, walletError, walletRejected } from '../lib/wallet.tsx';
 import { useToast } from '../lib/toast.tsx';
-import { FOUNDRY_IMAGE, TEMPLATES, pending, poster, readPicked, type Template } from '../lib/poster.ts';
+import { FOUNDRY_IMAGE, NODE_PAUSED, TEMPLATES, pending, poster, readPicked, templateOpen, type Pending, type Template } from '../lib/poster.ts';
 import { useApi } from '../lib/hooks.ts';
 import type { ArbiterState } from '../lib/api.ts';
-import { FEE_BPS, PILOT_CAP_USDC, explorerTx } from '../lib/config.ts';
-import { date, usdc } from '../lib/format.ts';
+import { FEE_BPS, PILOT_CAP_USDC, USDC_DECIMALS, explorerTx } from '../lib/config.ts';
+import { date } from '../lib/format.ts';
 import { Words } from '../components/fx.tsx';
 
 const STEPS = ['Describe the work', 'Files and tests', 'Reward and deadline', 'Check and lock'] as const;
@@ -36,12 +36,31 @@ interface Form {
   runs: number;
   reward: string;
   durationSec: number;
-  /** sandbox image; '' = the arbiter's default (Node.js) */
+  /** sandbox image; '' = a plain Node.js image */
   image: string;
   /** the poster confirmed the hidden-test checklist: any solution that passes is paid */
   testsChecked?: boolean;
 }
-const EMPTY: Form = { title: '', description: '', editable: 'src/', command: 'npm test', timeoutSec: 120, memoryMb: 512, runs: 2, reward: '10', durationSec: 3 * 86_400, image: '' };
+const EMPTY: Form = {
+  title: '', description: '', editable: 'src/', command: NODE_PAUSED ? 'proofyr-forge' : 'npm test', timeoutSec: 120, memoryMb: 512, runs: 2, reward: '10', durationSec: 3 * 86_400,
+  image: NODE_PAUSED ? FOUNDRY_IMAGE : '',
+};
+
+/** A saved draft, moved off the paused Node.js sandbox if it was on it. */
+function restoreDraft(saved: Partial<Form>): Form {
+  const f = { ...EMPTY, ...saved };
+  if (NODE_PAUSED && f.image !== FOUNDRY_IMAGE) return { ...f, image: FOUNDRY_IMAGE, command: f.command === 'npm test' || !f.command.trim() ? 'proofyr-forge' : f.command };
+  return f;
+}
+
+/** The reward in USDC base units, or null while the text is not a valid amount. */
+function rewardUnits(s: string): bigint | null {
+  const t = s.trim();
+  if (!/^\d{1,9}(\.\d{1,6})?$/.test(t)) return null;
+  return parseUnits(t, USDC_DECIMALS);
+}
+/** exact USDC amount, every decimal kept (5, 2.5, 0.000001) */
+const exact = (u: bigint) => formatUnits(u, USDC_DECIMALS);
 
 /** Split a shell-like command into argv. Quotes group words; nothing is ever run through a shell. */
 const argv = (s: string) => [...s.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]!);
@@ -79,15 +98,17 @@ function problems(f: Form, ws: Files, hidden: Files): string[][] {
   if (f.memoryMb < 64 || f.memoryMb > 1536) out[1]!.push('Memory must be between 64 and 1536 MB, the most the live arbiter gives one sandbox.');
   if (f.runs < 1 || f.runs > 5) out[1]!.push('Runs must be between 1 and 5.');
 
-  const r = Number(f.reward);
-  if (!Number.isFinite(r) || r <= 0) out[2]!.push('Set a reward above zero.');
-  else if (r > PILOT_CAP_USDC) out[2]!.push(`During the pilot a bounty can hold at most ${PILOT_CAP_USDC} USDC.`);
-  else if (!/^\d+(\.\d{1,6})?$/.test(f.reward.trim())) out[2]!.push('Use at most 6 decimals.');
+  const units = rewardUnits(f.reward);
+  if (units === null) out[2]!.push(/^\d+\.\d{7,}$/.test(f.reward.trim()) ? 'Use at most 6 decimals.' : 'Enter the reward as a plain number, for example 10 or 2.5.');
+  else if (units <= 0n) out[2]!.push('Set a reward above zero.');
+  else if (units > parseUnits(String(PILOT_CAP_USDC), USDC_DECIMALS)) out[2]!.push(`During the pilot a bounty can hold at most ${PILOT_CAP_USDC} USDC.`);
+  if (NODE_PAUSED && f.image !== FOUNDRY_IMAGE) out[1]!.push('Node.js bounties are paused until the arbiter upgrade. Use the Solidity (Foundry) sandbox.');
   return out;
 }
 
 function Drop({ label, hint, files, onFiles, onClear, folder = true }: { label: string; hint: ReactNode; files: Files; onFiles: (f: Files) => void; onClear: () => void; folder?: boolean }) {
   const [over, setOver] = useState(false);
+  const [pickError, setPickError] = useState<string | null>(null);
   const dirRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -95,7 +116,15 @@ function Drop({ label, hint, files, onFiles, onClear, folder = true }: { label: 
   }, []);
   const paths = Object.keys(files).sort();
   const total = Object.values(files).reduce((a, b) => a + b64Size(b), 0);
-  const take = async (list: FileList | null) => list?.length && onFiles(await readPicked(list));
+  const take = async (list: FileList | null) => {
+    if (!list?.length) return;
+    setPickError(null);
+    try {
+      onFiles(await readPicked(list));
+    } catch (e) {
+      setPickError((e as Error).message);
+    }
+  };
   return (
     <div
       className={`drop${over ? ' over' : ''}`}
@@ -112,6 +141,7 @@ function Drop({ label, hint, files, onFiles, onClear, folder = true }: { label: 
     >
       <span className="lbl">{label}</span>
       <span className="hint">{hint}</span>
+      {pickError && <span className="hint alarm-c" role="alert">{pickError}</span>}
       <div className="drop-actions">
         {folder && (
           <button type="button" className="btn ghost small" onClick={() => dirRef.current?.click()}>
@@ -147,7 +177,8 @@ function Drop({ label, hint, files, onFiles, onClear, folder = true }: { label: 
   );
 }
 
-type Phase = 'idle' | 'checking' | 'ready' | 'sending' | 'done';
+/** 'unknown': the create transaction was sent but its outcome was not seen; never offer to post again */
+type Phase = 'idle' | 'checking' | 'ready' | 'sending' | 'done' | 'unknown';
 interface Line {
   text: string;
   sub?: ReactNode;
@@ -176,14 +207,20 @@ export function Post() {
   const [step, setStep] = useState(0);
   const [form, setForm] = useState<Form>(() => {
     try {
-      return { ...EMPTY, ...(JSON.parse(localStorage.getItem(DRAFT_KEY) ?? '{}') as Partial<Form>) };
+      return restoreDraft(JSON.parse(localStorage.getItem(DRAFT_KEY) ?? '{}') as Partial<Form>);
     } catch {
       return EMPTY;
     }
   });
   const [ws, setWs] = useState<Files>({});
   const [hidden, setHidden] = useState<Files>({});
-  const [phase, setPhase] = useState<Phase>('idle');
+  const [phase, setPhaseState] = useState<Phase>('idle');
+  // read by async flows that outlive the render they started in
+  const phaseRef = useRef<Phase>('idle');
+  const setPhase = (p: Phase) => {
+    phaseRef.current = p;
+    setPhaseState(p);
+  };
   const [lines, setLines] = useState<Line[]>([]);
   const [prepared, setPrepared] = useState<{ terms: TaskTerms; termsHash: Hex; plan: PostPlan } | null>(null);
   const [result, setResult] = useState<{ taskId: string; createTx: Hex; published: boolean } | null>(null);
@@ -193,20 +230,22 @@ export function Post() {
   useEffect(() => {
     localStorage.setItem(DRAFT_KEY, JSON.stringify(form));
   }, [form]);
-  // any edit after a pre-flight check invalidates it
+  // any edit after a pre-flight check invalidates it, and so does another account or network:
+  // the balance, allowance and approval step were checked for the old one
   useEffect(() => {
     setPrepared(null);
     if (phase === 'ready') setPhase('idle');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form, ws, hidden]);
+  }, [form, ws, hidden, wallet.account, wallet.chainId]);
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
   const issues = useMemo(() => problems(form, ws, hidden), [form, ws, hidden]);
   const stepOk = (i: number) => issues[i]!.length === 0;
   const allOk = issues.slice(0, 3).every((x) => x.length === 0);
   const seal = useMemo(() => fingerprint(JSON.stringify([form.title, form.description, Object.keys(ws), Object.keys(hidden), form.reward])), [form, ws, hidden]);
-  const rewardNum = Number(form.reward) || 0;
-  const fee = (rewardNum * FEE_BPS) / 10_000;
+  // in base units, with the escrow's own rounding (fee = reward * feeBps / 10000, rounded down)
+  const units = rewardUnits(form.reward) ?? 0n;
+  const feeUnits = (units * BigInt(FEE_BPS)) / 10_000n;
 
   const arb = useApi<ArbiterState>('/arbiter', 60_000);
   const allowed = arb.data?.allowedImages ?? [];
@@ -235,7 +274,11 @@ export function Post() {
     ...(form.image ? { image: form.image } : {}),
   });
 
-  const reward = () => parseUnits(form.reward.trim(), 6);
+  const reward = () => {
+    const u = rewardUnits(form.reward);
+    if (u === null || u <= 0n) throw new PostRefusedError('Enter a valid reward first.');
+    return u;
+  };
 
   async function preflight() {
     setError(null);
@@ -280,8 +323,8 @@ export function Post() {
     setError(null);
     const { terms, plan } = prepared;
     const L: Line[] = [
-      ...(plan.needsApproval ? [{ text: `Approve exactly ${usdc(plan.reward)} USDC`, sub: 'Not unlimited. Only this bounty can pull it.', state: 'now' as const }] : []),
-      { text: `Lock ${usdc(plan.reward)} USDC in escrow`, sub: `Held by the contract until ${date(plan.deadline)}.`, state: plan.needsApproval ? 'todo' : 'now' },
+      ...(plan.needsApproval ? [{ text: `Approve exactly ${exact(plan.reward)} USDC`, sub: 'Not unlimited. Only this bounty can pull it.', state: 'now' as const }] : []),
+      { text: `Lock ${exact(plan.reward)} USDC in escrow`, sub: `Held by the contract until ${date(plan.deadline)}.`, state: plan.needsApproval ? 'todo' : 'now' },
       { text: 'Publish the terms', sub: 'So agents can read the task and the arbiter can match it to the chain.', state: 'todo' },
     ];
     let at = 0;
@@ -295,6 +338,7 @@ export function Post() {
     };
     setLines([...L]);
     setPhase('sending');
+    let createTx: Hex | undefined;
     try {
       const w = await wallet.ready();
       const p = poster(w, (m) => {
@@ -306,6 +350,12 @@ export function Post() {
         deadline: plan.deadline,
         token: plan.token,
         onBeforeCreate: (t, h) => pending.put({ termsHash: h, terms: t, savedAt: Date.now() }),
+        // from here on the bounty may exist: remember the transaction so it is looked up, never sent twice
+        onCreateSent: (tx) => {
+          createTx = tx;
+          pending.put({ termsHash: prepared.termsHash, terms, createTx: tx, savedAt: Date.now() });
+          setStale(pending.all());
+        },
       });
       if (r.published) {
         upd('done');
@@ -318,24 +368,72 @@ export function Post() {
       setResult({ taskId: r.taskId, createTx: r.createTx, published: r.published });
       setPhase('done');
       localStorage.removeItem(DRAFT_KEY);
-      toast(`Bounty #${r.taskId} posted. ${usdc(plan.reward)} USDC is locked.`, 'good');
+      toast(`Bounty #${r.taskId} posted. ${exact(plan.reward)} USDC is locked.`, 'good');
     } catch (e) {
       const msg = walletError(e);
+      if (createTx) {
+        // the money may already be locked: never offer to send it again from here
+        const tx = createTx;
+        upd('bad', <>The transaction was sent, but this page could not confirm it ({msg}). Do not post again: check it below.</>);
+        setError(null);
+        setResult(null);
+        setPhase('unknown');
+        setStale(pending.all());
+        void resolveCreate(pending.all().find((x) => x.createTx === tx));
+        return;
+      }
+      // Declined in the wallet: nothing was sent. Any other failure after the terms were saved may
+      // still have been broadcast (some wallets lose the hash), so the record stays and the page
+      // asks the poster to check Bounties before posting again.
+      if (walletRejected(e)) pending.drop(prepared.termsHash);
+      setStale(pending.all());
       upd('bad', msg);
       setError(msg);
       setPhase('ready');
     }
   }
 
-  async function republish(id: string, terms: TaskTerms, h: string) {
+  /** Look up a sent create transaction: publish its terms if it made the bounty, forget it if it failed. */
+  async function resolveCreate(s: Pending | undefined) {
+    if (!s?.createTx) return;
+    try {
+      const w = await wallet.ready();
+      const found = await poster(w).findCreatedTask(s.createTx, s.termsHash as Hex);
+      if (found.state === 'pending') {
+        toast('The transaction is not confirmed yet. Check again in a minute; do not post again.', 'bad');
+        return;
+      }
+      if (found.state === 'failed') {
+        pending.drop(s.termsHash);
+        setStale(pending.all());
+        if (phaseRef.current === 'unknown') setPhase('ready');
+        toast(`That transaction did not create a bounty (${found.reason}). Nothing was locked.`, 'bad');
+        return;
+      }
+      pending.put({ ...s, taskId: found.taskId });
+      setStale(pending.all());
+      const published = await republish(found.taskId, s.terms, s.termsHash);
+      if (phaseRef.current === 'unknown') {
+        setResult({ taskId: found.taskId, createTx: s.createTx, published });
+        localStorage.removeItem(DRAFT_KEY);
+        setPhase('done');
+      }
+    } catch (e) {
+      toast(walletError(e), 'bad');
+    }
+  }
+
+  async function republish(id: string, terms: TaskTerms, h: string): Promise<boolean> {
     try {
       const w = await wallet.ready();
       await poster(w).publishTerms(id, terms);
       pending.drop(h);
       setStale(pending.all());
       toast(`Terms for bounty #${id} published.`, 'good');
+      return true;
     } catch (e) {
       toast(walletError(e), 'bad');
+      return false;
     }
   }
 
@@ -352,14 +450,32 @@ export function Post() {
         enclave. If nobody does by the deadline, the money comes back to you.
       </p>
 
-      {stale.filter((s) => s.taskId).map((s) => (
-        <div key={s.termsHash} className="note warn" style={{ marginTop: '1.5rem' }}>
-          Bounty #{s.taskId} is funded but its terms were not published, so agents cannot see it yet.{' '}
-          <button type="button" className="linkish" onClick={() => void republish(s.taskId!, s.terms, s.termsHash)}>
-            Publish again
-          </button>
-        </div>
-      ))}
+      {stale.map((s) =>
+        s.taskId ? (
+          <div key={s.termsHash} className="note warn" role="status" style={{ marginTop: '1.5rem' }}>
+            Bounty #{s.taskId} is funded but its terms were not published, so agents cannot see it yet.{' '}
+            <button type="button" className="linkish" onClick={() => void republish(s.taskId!, s.terms, s.termsHash)}>
+              Publish again
+            </button>
+          </div>
+        ) : s.createTx ? (
+          <div key={s.termsHash} className="note warn" role="status" style={{ marginTop: '1.5rem' }}>
+            A bounty transaction sent on {date(s.savedAt / 1000)} was not confirmed on this page, so the reward may already be locked. Do not post it again.{' '}
+            <a href={explorerTx(s.createTx)} target="_blank" rel="noreferrer">See the transaction</a>{' '}or{' '}
+            <button type="button" className="linkish" onClick={() => void resolveCreate(s)}>
+              check it and finish
+            </button>
+          </div>
+        ) : (
+          <div key={s.termsHash} className="note warn" role="status" style={{ marginTop: '1.5rem' }}>
+            A post started on {date(s.savedAt / 1000)} stopped before this page saw its transaction. If your wallet sent it, the bounty is under{' '}
+            <Link to="/bounties">Bounties</Link>; check there before posting again.{' '}
+            <button type="button" className="linkish" onClick={() => (pending.drop(s.termsHash), setStale(pending.all()))}>
+              Dismiss
+            </button>
+          </div>
+        ),
+      )}
 
       <nav className="steps-bar" aria-label="Steps">
         {STEPS.map((s, i) => (
@@ -378,12 +494,13 @@ export function Post() {
                 <>
                   <div className="tpl" role="group" aria-label="Start from a complete example">
                     {TEMPLATES.map((t) => {
-                      const live = runs(t.example.image);
+                      const open = templateOpen(t);
+                      const live = open && runs(t.example.image);
                       return (
                         <button key={t.id} type="button" className={`tpl-card ${t.id}`} aria-pressed={form.title === t.example.title} disabled={!live} onClick={() => loadTemplate(t)}>
                           <strong>{t.name}</strong>
                           <span>{t.blurb}</span>
-                          <small className="mono">{live ? t.example.title : arb.data ? 'Opens when the Solidity arbiter is live' : 'Checking the arbiter'}</small>
+                          <small className="mono">{!open ? 'Node.js bounties reopen with the arbiter upgrade' : live ? t.example.title : arb.data ? 'Opens when the Solidity arbiter is live' : 'Checking the arbiter'}</small>
                         </button>
                       );
                     })}
@@ -410,13 +527,15 @@ export function Post() {
                   <div className="field">
                     <span className="label-like" id="sbx">Sandbox</span>
                     <div className="seg" role="group" aria-labelledby="sbx">
-                      <button type="button" aria-pressed={!solidity} onClick={() => set('image', '')}>Node.js</button>
+                      <button type="button" aria-pressed={!solidity} disabled={NODE_PAUSED} onClick={() => set('image', '')}>Node.js</button>
                       <button type="button" aria-pressed={solidity} disabled={!runs(FOUNDRY_IMAGE)} onClick={() => setForm((f) => ({ ...f, image: FOUNDRY_IMAGE, command: f.command === EMPTY.command ? 'proofyr-forge' : f.command }))}>
                         Solidity (Foundry)
                       </button>
                     </div>
                     <span className="hint">
-                      {runs(FOUNDRY_IMAGE) ? 'Where the tests run. Both are pinned images measured into the arbiter, with no network.' : 'Solidity bounties open when the Solidity arbiter is live. Node.js runs now.'}
+                      {NODE_PAUSED
+                        ? 'Where the tests run: a pinned Foundry image measured into the arbiter, with no network. Node.js bounties are paused until the arbiter upgrade, because the current one judges them by exit code alone.'
+                        : runs(FOUNDRY_IMAGE) ? 'Where the tests run. Both are pinned images measured into the arbiter, with no network.' : 'Solidity bounties open when the Solidity arbiter is live. Node.js runs now.'}
                     </span>
                   </div>
                   <Drop
@@ -509,15 +628,15 @@ export function Post() {
                   <div className="split">
                     <div>
                       <small>Winner receives</small>
-                      <b className="coin-c">{(rewardNum - fee).toFixed(2)}</b>
+                      <b className="coin-c">{exact(units - feeUnits)}</b>
                     </div>
                     <div>
                       <small>Protocol fee ({FEE_BPS / 100}%)</small>
-                      <b>{fee.toFixed(2)}</b>
+                      <b>{exact(feeUnits)}</b>
                     </div>
                     <div>
                       <small>If nobody passes</small>
-                      <b className="proof-c">{rewardNum.toFixed(2)} back</b>
+                      <b className="proof-c">{exact(units)} back</b>
                     </div>
                   </div>
                   <div className="field">
@@ -566,14 +685,14 @@ export function Post() {
                         <motion.div className="card plain" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
                           <h3>What you are about to sign</h3>
                           <ul className="plain-list">
-                            {prepared.plan.needsApproval && <li>Allow the escrow contract to take exactly {usdc(prepared.plan.reward)} USDC from your wallet. Not unlimited.</li>}
+                            {prepared.plan.needsApproval && <li>Allow the escrow contract to take exactly {exact(prepared.plan.reward)} USDC from your wallet. Not unlimited.</li>}
                             <li>
-                              Lock {usdc(prepared.plan.reward)} USDC in escrow until {date(prepared.plan.deadline)}.
+                              Lock {exact(prepared.plan.reward)} USDC in escrow until {date(prepared.plan.deadline)}.
                             </li>
                             <li>
-                              If an agent passes your hidden tests, it receives {usdc(prepared.plan.reward - prepared.plan.fee)} USDC and the protocol keeps {usdc(prepared.plan.fee)}.
+                              If an agent passes your hidden tests, it receives {exact(prepared.plan.reward - prepared.plan.fee)} USDC and the protocol keeps {exact(prepared.plan.fee)}.
                             </li>
-                            <li>If nobody passes, you can take the full {usdc(prepared.plan.reward)} USDC back after {date(prepared.plan.payoutWindowEnds)}. Anyone can trigger it, and it cannot be paused.</li>
+                            <li>If nobody passes, you can take the full {exact(prepared.plan.reward)} USDC back after {date(prepared.plan.payoutWindowEnds)}. Anyone can trigger it, and it cannot be paused.</li>
                             {!prepared.plan.arbiter.active && <li>The arbiter becomes active on {date(prepared.plan.arbiter.activatesAt)}, before your payout window closes.</li>}
                           </ul>
                         </motion.div>
@@ -608,10 +727,10 @@ export function Post() {
                 {stepOk(step) ? 'Continue' : `Continue (${issues[step]!.length} to fix)`}
               </button>
             )}
-            {step === 3 && allOk && phase !== 'done' && (
+            {step === 3 && allOk && phase !== 'done' && phase !== 'unknown' && (
               prepared ? (
                 <button type="button" className="btn" disabled={phase === 'sending'} onClick={() => void send()}>
-                  {phase === 'sending' ? <><Spinner /> Waiting for your wallet</> : `Lock ${usdc(prepared.plan.reward)} USDC and post`}
+                  {phase === 'sending' ? <><Spinner /> Waiting for your wallet</> : `Lock ${exact(prepared.plan.reward)} USDC and post`}
                 </button>
               ) : (
                 <button type="button" className="btn" disabled={phase === 'checking'} onClick={() => void preflight()}>
@@ -641,7 +760,7 @@ export function Post() {
               </div>
             </div>
             <div className="slip-amt">
-              <span className="coin-c">{rewardNum ? rewardNum.toFixed(2) : '0.00'}</span> <small>USDC</small>
+              <span className="coin-c">{exact(units)}</span> <small>USDC</small>
             </div>
             <dl className="kv">
               <dt>Starting files</dt>

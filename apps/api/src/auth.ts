@@ -60,11 +60,13 @@ export class Auth {
     const m = parseSiweMessage(message);
     if (!m.address || !m.nonce || !m.domain || !m.uri || !m.issuedAt || m.chainId === undefined) throw new AuthError('incomplete SIWE message');
     if (m.domain !== this.domain) throw new AuthError('wrong domain');
-    if (new URL(m.uri).origin !== this.o.publicOrigin) throw new AuthError('wrong uri');
+    if (originOf(m.uri) !== this.o.publicOrigin) throw new AuthError('wrong uri');
     if (m.chainId !== this.o.chainId) throw new AuthError('wrong chain');
     if (m.version !== '1') throw new AuthError('wrong SIWE version');
 
     const t = nowSec();
+    const bad = (d: Date | undefined) => d !== undefined && !Number.isFinite(d.getTime());
+    if (bad(m.issuedAt) || bad(m.expirationTime) || bad(m.notBefore)) throw new AuthError('bad date in SIWE message');
     const issued = Math.floor(m.issuedAt.getTime() / 1000);
     if (issued > t + CLOCK_SKEW_SEC || issued < t - MAX_MESSAGE_AGE_SEC) throw new AuthError('message too old or from the future');
     if (m.expirationTime && m.expirationTime.getTime() / 1000 < t) throw new AuthError('message expired');
@@ -101,5 +103,13 @@ export class Auth {
     const t = nowSec();
     this.db.prepare('DELETE FROM auth_nonces WHERE expires < ?').run(t);
     this.db.prepare('DELETE FROM sessions WHERE expires < ?').run(t);
+  }
+}
+
+function originOf(uri: string): string | null {
+  try {
+    return new URL(uri).origin;
+  } catch {
+    return null;
   }
 }

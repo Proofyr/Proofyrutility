@@ -98,9 +98,16 @@ test('config: dev arbiter shortcut and plain-http API are refused on a real chai
   const base = { PROOFYR_RPC_URL: 'https://rpc', PROOFYR_CHAIN_ID: '99901', PROOFYR_WALLET: devAddr('owner'), PROOFYR_SESSION_KEY: DEV_KEYS.agentKey };
   assert.throws(() => loadConfig({ ...base, PROOFYR_API_URL: 'https://api', PROOFYR_TRUST_DEV_ARBITER: '1' }), /only allowed on a local devnet/);
   assert.throws(() => loadConfig({ ...base, PROOFYR_API_URL: 'http://api' }), /must use https/);
+  assert.throws(() => loadConfig({ ...base, PROOFYR_API_URL: 'https://api', PROOFYR_RPC_URL: 'http://rpc' }), /PROOFYR_RPC_URL must use https/);
   const dir = mkdtempSync(join(tmpdir(), 'proofyr-key-'));
   const keyFile = join(dir, 'session.key');
-  writeFileSync(keyFile, `${DEV_KEYS.agentKey}\n`);
+  writeFileSync(keyFile, `${DEV_KEYS.agentKey}\n`, { mode: 0o600 });
+  if (process.platform !== 'win32') {
+    const loose = join(dir, 'loose.key');
+    writeFileSync(loose, DEV_KEYS.agentKey, { mode: 0o644 });
+    const { PROOFYR_SESSION_KEY: _k, ...rest } = base;
+    assert.throws(() => loadConfig({ ...rest, PROOFYR_API_URL: 'https://api', PROOFYR_SESSION_KEY_FILE: loose }), /chmod 600/);
+  }
   const { PROOFYR_SESSION_KEY: _drop, ...noKey } = base;
   assert.equal(loadConfig({ ...noKey, PROOFYR_API_URL: 'https://api', PROOFYR_SESSION_KEY_FILE: keyFile }).sessionKey, DEV_KEYS.agentKey);
   rmSync(dir, { recursive: true, force: true });

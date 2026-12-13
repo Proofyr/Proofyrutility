@@ -94,7 +94,7 @@ export async function startDevnet(o: { revealWindowSec?: number } = {}): Promise
   const db = openDb(cfg.dbPath);
   const indexer = new Indexer(db, cfg, c.pub as never);
   const apiServer: Server = createApiServer({
-    cfg, db, client: c.pub as never, auth: new Auth(db, c.pub as never, cfg), monitor: new ArbiterMonitor(c.pub as never, arbiterUrl, addrs.registry), indexer,
+    cfg, db, client: c.pub as never, auth: new Auth(db, c.pub as never, cfg), monitor: new ArbiterMonitor(c.pub as never, arbiterUrl, addrs.registry), indexer, cacheMs: 0,
   });
   await new Promise<void>((r) => apiServer.listen(0, '127.0.0.1', r));
   const apiUrl = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;

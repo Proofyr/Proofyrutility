@@ -19,9 +19,14 @@ export function CopyChip({ label, value, href }: { label: string; value: string;
         type="button"
         aria-label={`Copy ${label}`}
         onClick={() => {
-          navigator.clipboard.writeText(value);
-          setDone(true);
-          setTimeout(() => setDone(false), 1400);
+          // the clipboard can be refused (no permission, insecure context): say nothing rather than claim it worked
+          void navigator.clipboard?.writeText(value).then(
+            () => {
+              setDone(true);
+              setTimeout(() => setDone(false), 1400);
+            },
+            () => {},
+          );
         }}
       >
         {done ? <Check /> : <CopyIcon />}

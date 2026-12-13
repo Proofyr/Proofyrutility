@@ -76,6 +76,10 @@ services:
       STATE_DIR: /data
       POLL_INTERVAL_MS: "20000"
       MAX_ATTEMPTS_PER_TASK: "2"
+      # only USDC bounties of at least 1 USDC (base units); other tokens are ignored
+      MIN_REWARD_BY_TOKEN: "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65:1000000"
+      MAX_SOLVES_PER_DAY: "24"
+      MAX_COMMITS_PER_DAY: "12"
     volumes: [agent-data:/data]
     depends_on: [api]
     deploy: { resources: { limits: { cpus: "0.5", memory: 512m } } }

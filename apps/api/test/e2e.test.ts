@@ -252,6 +252,7 @@ test('agent earns through its GuardWallet: terms -> commit via wallet -> sealed 
   assert.equal(trust.json.funds.locked, true);
   assert.equal(trust.json.terms.check, 'match');
   assert.equal(trust.json.refund.pausable, false);
+  assert.equal(trust.json.refund.availableAt, trust.json.refund.deadline + 24 * 3600 + 1, 'the first second the escrow accepts refund()');
   assert.equal(trust.json.protocol.audited, false, 'pilot is honestly labelled as unaudited');
   await monitor.refresh();
   assert.equal((await call(`/tasks/${id}/trust`)).json.arbiter.verified, false, 'a dev-mode arbiter is never shown as verified');
@@ -368,10 +369,36 @@ test('wallet view shows live caps and pending loosenings; feed shows protocol ch
   assert.ok(names.includes('ArbiterProposed'));
   assert.ok(names.includes('TokenCapSet'));
   assert.ok(!names.includes('Committed'), 'the feed only carries protocol changes');
+  // paging by block:logIndex returns every event exactly once, even when several share a block
+  const all = feed.json.events.map((e: any) => `${e.block}:${e.log_index}`);
+  const paged: string[] = [];
+  let next: string | null = null;
+  do {
+    const pg = await call(`/feed?limit=1${next ? `&before=${next}` : ''}`);
+    paged.push(...pg.json.events.map((e: any) => `${e.block}:${e.log_index}`));
+    next = pg.json.next;
+  } while (next && paged.length < 500);
+  assert.deepEqual(paged, all);
+  assert.equal((await call('/feed?before=abc')).status, 400);
 });
 
 test('input hardening', async () => {
   assert.equal((await call('/tasks/abc')).status, 400);
+  assert.equal((await call(`/tasks/${2n ** 256n}`)).status, 400, 'ids past uint256 are refused, not sent to the RPC');
+  const badCookie = await fetch(`${api}/me`, { headers: { cookie: 'proofyr_session=%E0%A4%A' } });
+  assert.equal(badCookie.status, 401, 'a malformed cookie is no session, not a server error');
+  // task pages can be revalidated
+  const listed = await call('/tasks?limit=1');
+  if (listed.json.tasks.length) {
+    assert.equal(typeof listed.json.tasks[0].hasTerms, 'boolean');
+    const first = await fetch(`${api}/tasks/${listed.json.tasks[0].id}`);
+    const tag = first.headers.get('etag');
+    assert.ok(tag);
+    const again = await fetch(`${api}/tasks/${listed.json.tasks[0].id}`, { headers: { 'if-none-match': tag! } });
+    assert.equal(again.status, 304);
+  }
+  const health = (await call('/health')).json;
+  assert.ok(health.head !== null && health.lagBlocks >= 0);
   assert.equal((await call('/tasks/999999')).status, 404);
   assert.equal((await call('/tasks?limit=100000')).status, 400);
   assert.equal((await call('/tasks?status=weird')).status, 400);

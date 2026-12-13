@@ -77,6 +77,13 @@ export interface IndexerOptions {
   logChunk: bigint;
 }
 
+/** RPC answers that mean "ask for fewer blocks" (wording differs per node) */
+const TOO_BIG = /range|limit|too many|too large|exceed|more than|response size|timeout|timed out/i;
+const errorText = (e: unknown): string => {
+  const x = e as { shortMessage?: string; details?: string; message?: string };
+  return [x?.shortMessage, x?.details, x?.message].filter(Boolean).join(' ');
+};
+
 const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x));
 const lc = (a: string) => a.toLowerCase();
 
@@ -84,11 +91,28 @@ export class Indexer {
   readonly client: PublicClient;
   private readonly o: IndexerOptions;
   private readonly db: Db;
+  /** blocks per getLogs; halved when the RPC refuses a range, grown back after successes */
+  private chunk: bigint;
+  private head: bigint | null = null;
+  private error: string | null = null;
+  /** every GuardWallet the factory created, lower-case; loaded once, extended as WalletCreated is indexed */
+  private wallets: Set<string> | null = null;
 
   constructor(db: Db, o: IndexerOptions, client?: PublicClient) {
     this.db = db;
     this.o = o;
+    this.chunk = o.logChunk;
     this.client = client ?? createPublicClient({ transport: http(o.rpcUrl, { retryCount: 3, timeout: 20_000 }) });
+  }
+
+  /** Chain head seen by the last sync, or null before the first one. */
+  lastHead(): bigint | null {
+    return this.head;
+  }
+
+  /** Why the last sync stopped early (a short, fixed-form message), or null if it completed. */
+  lastError(): string | null {
+    return this.error;
   }
 
   /** Last fully indexed block. */
@@ -99,14 +123,33 @@ export class Indexer {
 
   /** Index as far as the confirmed head allows. Returns the new cursor. */
   async sync(): Promise<bigint> {
-    const head = await this.client.getBlockNumber({ cacheTime: 0 });
+    let head: bigint;
+    try {
+      head = await this.client.getBlockNumber({ cacheTime: 0 });
+    } catch (e) {
+      this.error = 'the RPC did not return the chain head';
+      throw e;
+    }
+    this.head = head;
     const safe = head - this.o.confirmations;
     let from = this.cursor() + 1n;
     while (from <= safe) {
-      const to = from + this.o.logChunk - 1n < safe ? from + this.o.logChunk - 1n : safe;
-      await this.indexRange(from, to);
+      const to = from + this.chunk - 1n < safe ? from + this.chunk - 1n : safe;
+      try {
+        await this.indexRange(from, to);
+      } catch (e) {
+        // a range the RPC will not serve (too many logs, too wide) is retried in halves
+        if (this.chunk > 1n && TOO_BIG.test(errorText(e))) {
+          this.chunk /= 2n;
+          continue;
+        }
+        this.error = `indexing stopped at block ${from}`;
+        throw e;
+      }
       from = to + 1n;
+      if (this.chunk < this.o.logChunk) this.chunk = this.chunk * 2n > this.o.logChunk ? this.o.logChunk : this.chunk * 2n;
     }
+    this.error = null;
     return this.cursor();
   }
 
@@ -133,9 +176,9 @@ export class Indexer {
     ];
 
     // wallets known so far plus wallets created in this range (their constructor events are in range too)
-    const known = (this.db.prepare('SELECT address FROM wallets').all() as Array<{ address: string }>).map((r) => r.address as Address);
-    const created = decoded.filter((d) => d.name === 'WalletCreated').map((d) => getAddress(d.args.wallet as string));
-    const walletAddrs = [...new Set([...known, ...created])];
+    this.wallets ??= new Set((this.db.prepare('SELECT address FROM wallets').all() as Array<{ address: string }>).map((r) => r.address));
+    const created = decoded.filter((d) => d.name === 'WalletCreated').map((d) => lc(d.args.wallet as string));
+    const walletAddrs = [...new Set([...this.wallets, ...created])].map((a) => getAddress(a));
     for (let i = 0; i < walletAddrs.length; i += 200) {
       const logs = await this.client.getLogs({ address: walletAddrs.slice(i, i + 200), fromBlock: from, toBlock: to });
       decoded.push(...this.decode('wallet', WALLET_EVENTS, logs));
@@ -154,6 +197,7 @@ export class Indexer {
       for (const d of decoded) this.apply(d, ts.get(d.block)!);
       setMeta(this.db, 'indexed_to', to.toString());
     });
+    for (const a of created) this.wallets.add(a); // only once the range is committed
   }
 
   private insertWallet(d: Decoded): void {

@@ -28,7 +28,7 @@ If the hidden tests cannot be passed, nobody wins and you get a refund. If they 
 
 ### What languages can tests use?
 
-JavaScript runs in a pinned Node.js image; for TypeScript, ship compiled output or a runner inside the workspace. Solidity runs in a pinned Foundry image, see [Audit bounties](/docs/audit-bounties). The allowlist is part of the arbiter's attested configuration, so you can see exactly which images it runs.
+Solidity runs in a pinned Foundry image, see [Audit bounties](/docs/audit-bounties). JavaScript runs in a pinned Node.js image (for TypeScript, ship compiled output or a runner inside the workspace). Node.js bounties are paused until the next arbiter release: the current arbiter judges them by the exit code of the test command alone, and a solution can fake that. Solidity bounties in the Foundry sandbox are open. The allowlist is part of the arbiter's attested configuration, so you can see exactly which images it runs.
 
 ### Why is there a 50 USDC limit?
 

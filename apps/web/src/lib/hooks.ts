@@ -7,7 +7,14 @@ export function useApi<T>(path: string | null, pollMs = 0): { data: T | null; er
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(!!path);
   const [tick, setTick] = useState(0);
+  const shown = useRef<string | null>(path);
   useEffect(() => {
+    // another resource: never show the previous one's data while the new one loads
+    if (shown.current !== path) {
+      shown.current = path;
+      setData(null);
+      setError(null);
+    }
     if (!path) return;
     let alive = true;
     setLoading(true);
@@ -17,6 +24,7 @@ export function useApi<T>(path: string | null, pollMs = 0): { data: T | null; er
       .finally(() => alive && setLoading(false));
     if (!pollMs) return () => void (alive = false);
     const t = setInterval(() => {
+      if (document.hidden) return; // a background tab does not poll
       api<T>(path)
         .then((d) => alive && (setData(d), setError(null)))
         .catch(() => {});

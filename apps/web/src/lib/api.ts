@@ -1,5 +1,5 @@
-import type { Address, Hex } from 'viem';
-import { API } from './config.ts';
+import { getAddress, type Address, type Hex } from 'viem';
+import { API, ESCROW, FACTORY, REGISTRY, elysium } from './config.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -10,11 +10,19 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, body?: unknown): Promise<T> {
+  if (path === '/config' && body === undefined) return siteConfig() as Promise<T>;
+  return request<T>(path, body);
+}
+
+async function request<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(`${API}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: body === undefined ? {} : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: 'same-origin',
+    signal: AbortSignal.timeout(45_000),
+  }).catch((e: unknown) => {
+    throw new ApiError(0, (e as Error).name === 'TimeoutError' ? 'The server did not answer in time. Try again.' : 'Could not reach the server. Check your connection.');
   });
   let j: unknown = {};
   try {
@@ -24,6 +32,36 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
   }
   if (!r.ok) throw new ApiError(r.status, (j as { error?: string }).error ?? `HTTP ${r.status}`);
   return j as T;
+}
+
+let configOnce: Promise<Config> | null = null;
+
+/**
+ * /config, fetched once per page load and checked against the contracts built into the site. Any
+ * difference is an error, never a silent switch: every page that sends a transaction reads its
+ * addresses from here.
+ */
+function siteConfig(): Promise<Config> {
+  configOnce ??= request<Config>('/config').then(
+    (c) => {
+      const same = (a: string, b: Address) => {
+        try {
+          return getAddress(a) === b;
+        } catch {
+          return false;
+        }
+      };
+      if (c.chainId !== elysium.id || !same(c.escrow, ESCROW) || !same(c.registry, REGISTRY) || !same(c.factory, FACTORY)) {
+        throw new ApiError(0, 'The server reports different contracts than this site was built with. Nothing will be sent; reload the page, and if it persists, do not use the site.');
+      }
+      return { ...c, escrow: ESCROW, registry: REGISTRY, factory: FACTORY };
+    },
+    (e: unknown) => {
+      configOnce = null; // a failed fetch is retried next time
+      throw e;
+    },
+  );
+  return configOnce;
 }
 
 export interface Config {

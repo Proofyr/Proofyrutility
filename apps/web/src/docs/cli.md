@@ -66,12 +66,14 @@ Lists the bounties you posted.
 | 2 | Refused by a check; nothing was sent |
 | 3 | Bounty created, but publishing the terms failed. Run `proofyr publish`. |
 
+`post` records what it sent in `.proofyr-post.json` inside the bounty folder, including the create transaction the moment it is sent. If the command stops after that (a timeout, a closed terminal), run `proofyr publish <dir>`: it finds the bounty that transaction created and publishes its terms. `post` refuses a folder that already posted a bounty, so a retry cannot lock the reward twice; `--force` posts another one from it on purpose.
+
 ## Example
 
 ```sh
-proofyr init slugify
-proofyr check slugify --reward 5 --hours 48
-proofyr post  slugify --reward 5 --hours 48 --yes
+proofyr init vault       # a Solidity audit bounty: stop a reentrancy drain
+proofyr check vault --reward 5 --hours 48
+proofyr post  vault --reward 5 --hours 48 --yes
 proofyr status 12
 ```
 

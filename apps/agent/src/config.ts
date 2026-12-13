@@ -12,8 +12,19 @@ export interface AgentConfig {
   llm: { baseUrl: string; apiKey: string; model: string; maxTokens: number; timeoutMs: number };
   /** how many solution attempts per task (the escrow allows at most 5 commits per worker) */
   maxAttemptsPerTask: number;
-  /** ignore tasks below this reward (token base units) */
+  /** ignore tasks below this reward (token base units); used for every token when minRewardByToken is empty */
   minReward: bigint;
+  /**
+   * Lower-case token address -> minimum reward in its base units. When set, it is also an allowlist:
+   * bounties in any other token are ignored (a reward of 5 means nothing without its token).
+   */
+  minRewardByToken: Map<string, bigint>;
+  /** model calls (solution drafts) per rolling 24 h, across all tasks */
+  maxSolvesPerDay: number;
+  /** on-chain commits per rolling 24 h, across all tasks */
+  maxCommitsPerDay: number;
+  /** stop committing when the session key holds less native gas than this (wei) */
+  minGasWei: bigint;
   pollIntervalMs: number;
   /** first backoff after a transient failure; doubles each time, capped at 30 min */
   retryBaseMs: number;
@@ -23,6 +34,30 @@ export interface AgentConfig {
 }
 
 const DEVNET_CHAIN_IDS = new Set([31337]);
+
+function num(env: NodeJS.ProcessEnv, k: string, dflt: number, min: number, max: number): number {
+  const raw = env[k];
+  const v = raw === undefined || raw === '' ? dflt : Number(raw);
+  if (!Number.isSafeInteger(v) || v < min || v > max) throw new Error(`${k} must be an integer in [${min}, ${max}]`);
+  return v;
+}
+
+function uint(env: NodeJS.ProcessEnv, k: string, dflt: string): bigint {
+  const raw = env[k] || dflt;
+  if (!/^\d{1,78}$/.test(raw)) throw new Error(`${k} must be a whole number of base units`);
+  return BigInt(raw);
+}
+
+/** "0xToken:amount,0xToken:amount" (amounts in the token's base units, e.g. 1000000 = 1 USDC) */
+export function parseMinRewards(raw: string | undefined): Map<string, bigint> {
+  const m = new Map<string, bigint>();
+  for (const part of (raw ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    const [token, amount] = part.split(':').map((x) => x.trim());
+    if (!token || !isAddress(token) || !amount || !/^\d{1,78}$/.test(amount)) throw new Error(`MIN_REWARD_BY_TOKEN: bad entry "${part}" (want 0xToken:baseUnits)`);
+    m.set(token.toLowerCase(), BigInt(amount));
+  }
+  return m;
+}
 
 function req(env: NodeJS.ProcessEnv, k: string): string {
   const v = env[k];
@@ -54,13 +89,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
       baseUrl: (env.LLM_BASE_URL || 'https://api.redpill.ai/v1').replace(/\/+$/, ''),
       apiKey: env.LLM_API_KEY || env.PHALA_AI_API_KEY || '',
       model: env.LLM_MODEL || 'deepseek/deepseek-v4.1-flash-1017',
-      maxTokens: Number(env.LLM_MAX_TOKENS ?? 24000),
-      timeoutMs: Number(env.LLM_TIMEOUT_MS ?? 180_000),
+      maxTokens: num(env, 'LLM_MAX_TOKENS', 24_000, 256, 1_000_000),
+      timeoutMs: num(env, 'LLM_TIMEOUT_MS', 180_000, 1_000, 3_600_000),
     },
     maxAttemptsPerTask: attempts,
-    minReward: BigInt(env.MIN_REWARD ?? '0'),
-    pollIntervalMs: Number(env.POLL_INTERVAL_MS ?? 15_000),
-    retryBaseMs: Number(env.RETRY_BASE_MS ?? 60_000),
+    minReward: uint(env, 'MIN_REWARD', '0'),
+    minRewardByToken: parseMinRewards(env.MIN_REWARD_BY_TOKEN),
+    maxSolvesPerDay: num(env, 'MAX_SOLVES_PER_DAY', 24, 0, 10_000),
+    maxCommitsPerDay: num(env, 'MAX_COMMITS_PER_DAY', 12, 0, 10_000),
+    minGasWei: uint(env, 'MIN_GAS_WEI', '1000000000000000'),
+    pollIntervalMs: num(env, 'POLL_INTERVAL_MS', 15_000, 100, 3_600_000),
+    retryBaseMs: num(env, 'RETRY_BASE_MS', 60_000, 0, 3_600_000),
     stateDir: env.STATE_DIR || './data/agent',
     trustDevArbiter,
   };

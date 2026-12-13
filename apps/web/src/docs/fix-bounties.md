@@ -32,6 +32,6 @@ The buggy code passes the public tests and fails the hidden one. A correct fix p
 
 ## Limits
 
-- The sandbox is the pinned Node.js image with no network, the same as every bounty. Tests have to run there.
+- The sandbox is the pinned Node.js image with no network, the same as every bounty. Tests have to run there. Node.js bounties are paused until the next arbiter release: the current arbiter judges them by the exit code of the test command alone, and a solution can fake that. Solidity bounties in the Foundry sandbox are open. Until then, post Solidity fixes as [audit bounties](/docs/audit-bounties).
 - For Solidity, use an [audit bounty](/docs/audit-bounties): the same idea in a Foundry sandbox.
 - A fix bounty proves your tests pass. It does not prove there are no other bugs. Treat it as one strong check, not a full audit.

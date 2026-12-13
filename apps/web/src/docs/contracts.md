@@ -11,7 +11,7 @@ Proofyr runs on **Elysium mainnet** (chain id `99901`, gas token HYPE). The cont
 | GuardWalletFactory | `0x06AeF8A7B1375C424F5F48aEb6204dc22c1EBD7f` |
 | USDC (canonical on Elysium) | `0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65` |
 
-Deployed at block 22,610,381. Explorer: [elysium.kinetiq.xyz](https://elysium.kinetiq.xyz). Beware of tokens that copy the USDC name: only the address above is accepted.
+Deployed at block 23,342,966. Explorer: [elysium.kinetiq.xyz](https://elysium.kinetiq.xyz). Beware of tokens that copy the USDC name: only the address above is accepted.
 
 | Network setting | Value |
 |---|---|
@@ -78,7 +78,7 @@ The deployer key handed these roles over on 12 December 2026, after the contract
 Domain: name `Proofyr TaskEscrow` (the protocol's working name, fixed in the deployed contract), version `1`, the chain id, the escrow address. Type:
 
 ```
-Award(uint256 taskId, address worker, bytes32 commitment, bytes32 resultHash)
+Award(uint256 taskId, bytes32 termsHash, address worker, bytes32 commitment, bytes32 resultHash)
 ```
 
 ## ArbiterRegistry

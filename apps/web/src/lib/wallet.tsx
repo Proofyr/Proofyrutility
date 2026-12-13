@@ -33,7 +33,8 @@ import { BRAND, RPC_URL, SITE_ORIGIN, WALLETCONNECT_PROJECT_ID, elysium } from '
 import { setScrollLocked } from '../components/fx.tsx';
 import metaMaskIcon from '../assets/wallets/metamask.svg';
 
-export const pub = createPublicClient({ chain: elysium, transport: viemHttp(RPC_URL, { retryCount: 2, timeout: 20_000 }) }) as PublicClient;
+// reads issued together are sent as one Multicall3 call (deployed on Elysium at the canonical address)
+export const pub = createPublicClient({ chain: elysium, batch: { multicall: true }, transport: viemHttp(RPC_URL, { retryCount: 2, timeout: 20_000 }) }) as PublicClient;
 
 // the origin the page is actually served from, so WalletConnect's domain check always matches
 const origin = typeof window !== 'undefined' && window.location?.origin?.startsWith('http') ? window.location.origin : SITE_ORIGIN;
@@ -228,10 +229,14 @@ export function useWallet(): Ctx {
 }
 
 /** Human-readable wallet errors (user rejection is not an error worth shouting about). */
+/** True when the person declined in their wallet, so nothing was signed or sent. */
+export function walletRejected(e: unknown): boolean {
+  const err = e as { message?: string; code?: number; cause?: { code?: number; cause?: { code?: number } } };
+  return err?.code === 4001 || err?.cause?.code === 4001 || err?.cause?.cause?.code === 4001 || /user rejected|user denied|denied transaction|rejected the request/i.test(err?.message ?? '');
+}
+
 export function walletError(e: unknown): string {
-  const err = e as { shortMessage?: string; message?: string; code?: number; cause?: { code?: number; cause?: { code?: number } } };
-  const rejected =
-    err?.code === 4001 || err?.cause?.code === 4001 || err?.cause?.cause?.code === 4001 || /user rejected|user denied|denied transaction|rejected the request/i.test(err?.message ?? '');
-  if (rejected) return 'You declined the request in your wallet.';
+  if (walletRejected(e)) return 'You declined the request in your wallet.';
+  const err = e as { shortMessage?: string; message?: string };
   return err?.shortMessage ?? err?.message ?? String(e);
 }

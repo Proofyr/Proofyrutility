@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
-import { decodeEventLog, formatEther, formatUnits, getAddress, isAddress, keccak256, parseUnits, toFunctionSelector, toHex, type Address, type Hex } from 'viem';
+import { decodeEventLog, formatEther, formatUnits, getAddress, isAddress, keccak256, parseAbiItem, parseUnits, toFunctionSelector, toHex, type Address, type Hex } from 'viem';
 import { Seal } from '../components/Seal.tsx';
 import { Addr, CopyChip, Reveal, Spinner } from '../components/bits.tsx';
 import { useApi, useNow } from '../lib/hooks.ts';
@@ -10,7 +10,7 @@ import { FACTORY_ABI, WALLET_ABI, ERC20_ABI } from '../lib/contracts.ts';
 import { sendTx } from '../lib/tx.ts';
 import { pub, useWallet, walletError } from '../lib/wallet.tsx';
 import { useToast } from '../lib/toast.tsx';
-import { USDC, explorerAddr, explorerTx } from '../lib/config.ts';
+import { DEPLOY_BLOCK, USDC, explorerAddr, explorerTx } from '../lib/config.ts';
 import { date, short, until, usdc } from '../lib/format.ts';
 import { Words } from '../components/fx.tsx';
 
@@ -310,6 +310,23 @@ const EVENT_TEXT: Record<string, (a: Record<string, unknown>) => string> = {
   Withdrawn: (a) => `Owner withdrew ${/^0x0+$/.test(String(a.token)) ? `${formatEther(BigInt(String(a.amount)))} HYPE` : `${usdc(String(a.amount))} USDC`}`,
 };
 
+const QUEUED = parseAbiItem('event Queued(bytes32 indexed op, uint64 readyAt)');
+
+/** A USDC amount typed by a person, in base units; null unless it is a plain number with at most 6 decimals. */
+function usdcUnits(s: string): bigint | null {
+  const t = s.trim();
+  return /^\d{1,12}(\.\d{1,6})?$/.test(t) ? parseUnits(t, 6) : null;
+}
+
+interface ChainView {
+  usdc: bigint;
+  hype: bigint;
+  owner: Address;
+  guardian: Address;
+  opUnfreeze: Hex;
+  live: WD['live'];
+}
+
 export function WalletDetail() {
   const { address = '' } = useParams();
   const wallet = useWallet();
@@ -317,7 +334,10 @@ export function WalletDetail() {
   const now = useNow(1000);
   const valid = isAddress(address);
   const { data: w, error, reload } = useApi<WD>(valid ? `/wallets/${address}` : null, 20_000);
-  const [bal, setBal] = useState<{ usdc: bigint; hype: bigint; owner: Address; guardian: Address; opUnfreeze: Hex } | null>(null);
+  // Everything that decides what the owner or guardian does here is read from the chain in this
+  // browser, not taken from our API: freeze state, agent key, caps, and every queued loosening.
+  const [bal, setBal] = useState<ChainView | null>(null);
+  const [tick, setTick] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmFreeze, setConfirmFreeze] = useState(false);
   const [notes, setNotes] = useState(ops.all());
@@ -326,38 +346,61 @@ export function WalletDetail() {
   useEffect(() => {
     if (!valid) return;
     let off = false;
+    const read = <T,>(functionName: string, args: readonly unknown[] = []) => pub.readContract({ address: addr, abi: WALLET_ABI, functionName, args } as never) as Promise<T>;
     const load = async () => {
-      const [u, h, owner, guardian, opUnfreeze] = await Promise.all([
+      if (document.hidden) return;
+      const [u, h, owner, guardian, opUnfreeze, frozen, agent, agentValidUntil, cap, remaining, logs] = await Promise.all([
         pub.readContract({ address: USDC, abi: ERC20_ABI, functionName: 'balanceOf', args: [addr] }),
         pub.getBalance({ address: addr }),
-        pub.readContract({ address: addr, abi: WALLET_ABI, functionName: 'owner' }),
-        pub.readContract({ address: addr, abi: WALLET_ABI, functionName: 'guardian' }),
-        pub.readContract({ address: addr, abi: WALLET_ABI, functionName: 'opUnfreeze' }),
+        read<Address>('owner'),
+        read<Address>('guardian'),
+        read<Hex>('opUnfreeze'),
+        read<boolean>('frozen'),
+        read<Address>('agent'),
+        read<bigint>('agentValidUntil'),
+        read<readonly [bigint, bigint]>('caps', [USDC]),
+        read<bigint>('remainingToday', [USDC]),
+        pub.getLogs({ address: addr, event: QUEUED, fromBlock: DEPLOY_BLOCK }),
       ]);
-      if (!off) setBal({ usdc: u, hype: h, owner, guardian, opUnfreeze });
+      const ops = [...new Set(logs.map((l) => l.args.op!))];
+      const readyAt = await Promise.all(ops.map((op) => read<bigint>('queued', [op])));
+      const pendingLoosenings = ops.map((op, i) => ({ op, readyAt: Number(readyAt[i]) })).filter((q) => q.readyAt > 0);
+      const live: WD['live'] = {
+        frozen, agent, agentValidUntil: agentValidUntil.toString(), pendingLoosenings,
+        caps: [{ token: USDC, perTx: cap[0].toString(), daily: cap[1].toString(), remainingToday: remaining.toString() }],
+      };
+      if (!off) setBal({ usdc: u, hype: h, owner, guardian, opUnfreeze, live });
     };
     void load().catch(() => {});
     const t = setInterval(() => void load().catch(() => {}), 20_000);
+    const onShow = () => !document.hidden && void load().catch(() => {});
+    document.addEventListener('visibilitychange', onShow);
     return () => {
       off = true;
       clearInterval(t);
+      document.removeEventListener('visibilitychange', onShow);
     };
-  }, [addr, valid, w]);
+  }, [addr, valid, tick]);
+  const live = bal?.live ?? null;
 
   const me = wallet.account?.toLowerCase();
   const isOwner = !!me && bal?.owner.toLowerCase() === me;
   const isGuardian = !!me && bal?.guardian.toLowerCase() === me;
-  const usdcCap = w?.live.caps.find((c) => c.token.toLowerCase() === USDC.toLowerCase());
-  const agentUntil = Number(w?.live.agentValidUntil ?? 0);
-  const st = w ? walletState({ frozen: w.live.frozen, agent: w.live.agent, agentValidUntil: agentUntil }, now) : null;
+  const usdcCap = live?.caps.find((c) => c.token.toLowerCase() === USDC.toLowerCase());
+  const agentUntil = Number(live?.agentValidUntil ?? 0);
+  const st = live ? walletState({ frozen: live.frozen, agent: live.agent, agentValidUntil: agentUntil }, now) : null;
 
-  async function tx(label: string, functionName: string, args: readonly unknown[], done?: () => void) {
+  /** Send one wallet transaction. `args` may be computed after the button is locked, so a double click cannot send twice. */
+  async function tx(label: string, functionName: string, args: readonly unknown[] | (() => Promise<readonly unknown[]>), done?: () => void) {
+    if (busy) return;
     setBusy(label);
     try {
       const wc = await wallet.ready();
-      const r = await sendTx(pub, wc, { address: addr, abi: WALLET_ABI, functionName, args });
+      const a = typeof args === 'function' ? await args() : args;
+      const r = await sendTx(pub, wc, { address: addr, abi: WALLET_ABI, functionName, args: a });
       toast(<>{label} done. <a href={explorerTx(r.transactionHash)} target="_blank" rel="noreferrer">View transaction</a></>, 'good');
       done?.();
+      setTick((x) => x + 1);
       reload();
     } catch (e) {
       toast(walletError(e), 'bad');
@@ -383,21 +426,23 @@ export function WalletDetail() {
 
   const capChange = useMemo(() => {
     if (!usdcCap) return null;
-    try {
-      const p = parseUnits(cPer || '0', 6);
-      const d = parseUnits(cDay || '0', 6);
+    {
+      const p = usdcUnits(cPer || '0');
+      const d = usdcUnits(cDay || '0');
+      if (p === null || d === null) return { error: 'Use plain numbers with at most 6 decimals.' };
       if (p > d) return { error: 'Per payment cannot exceed per day.' };
       const loosen = p > BigInt(usdcCap.perTx) || d > BigInt(usdcCap.daily);
       const same = p === BigInt(usdcCap.perTx) && d === BigInt(usdcCap.daily);
       return { p, d, loosen, same };
-    } catch {
-      return { error: 'Use numbers.' };
     }
   }, [cPer, cDay, usdcCap]);
 
   async function queueCaps(p: bigint, d: bigint) {
-    const op = await pub.readContract({ address: addr, abi: WALLET_ABI, functionName: 'opCaps', args: [USDC, p, d] });
-    await tx('Queue the higher limits', 'queue', [op], () => {
+    let op: Hex = '0x';
+    await tx('Queue the higher limits', 'queue', async () => {
+      op = await pub.readContract({ address: addr, abi: WALLET_ABI, functionName: 'opCaps', args: [USDC, p, d] });
+      return [op];
+    }, () => {
       ops.put(op, { wallet: addr, kind: 'caps', token: USDC, perTx: p.toString(), daily: d.toString() });
       setNotes(ops.all());
     });
@@ -433,7 +478,7 @@ export function WalletDetail() {
       )}
 
       <AnimatePresence>
-        {w && !w.live.frozen && (isOwner || isGuardian) && (
+        {live && !live.frozen && (isOwner || isGuardian) && (
           <motion.div className="freeze-bar" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
             <div>
               <b>Something looks wrong?</b>
@@ -457,14 +502,14 @@ export function WalletDetail() {
         )}
       </AnimatePresence>
 
-      {!w ? (
+      {!w || !live ? (
         <span className="skel" style={{ height: '24rem', marginTop: '2rem' }} />
       ) : (
         <div className="gw-panels">
           <Panel title="Agent key" sub="The hot key your agent signs with. It can enter bounties and pay only whitelisted addresses within your caps.">
             <dl className="kv">
               <dt>Address</dt>
-              <dd>{/^0x0+$/.test(w.live.agent) ? 'None (revoked)' : <Addr a={w.live.agent} />}</dd>
+              <dd>{/^0x0+$/.test(live.agent) ? 'None (revoked)' : <Addr a={live.agent} />}</dd>
               <dt>Valid until</dt>
               <dd className={agentUntil < now ? 'alarm-c' : agentUntil - now < 3 * DAY ? 'coin-c' : ''}>
                 {agentUntil ? `${date(agentUntil)} (${until(agentUntil, now)})` : '–'}
@@ -479,21 +524,25 @@ export function WalletDetail() {
               <div className="form inline-form">
                 <div className="row2">
                   <input className="input mono" placeholder="New agent key 0x… (or keep the current one)" value={newAgent} onChange={(e) => setNewAgent(e.target.value.trim())} aria-label="New agent key" />
-                  <input className="input" type="number" min={1} max={30} value={newDays} onChange={(e) => setNewDays(Number(e.target.value))} aria-label="Days valid" />
+                  <input className="input" type="number" min={1} max={30} value={newDays} onChange={(e) => setNewDays(Math.min(30, Math.max(1, Math.floor(Number(e.target.value) || 1))))} aria-label="Days valid" />
                 </div>
                 <div className="row-btns">
                   <button
                     type="button"
                     className="btn small"
-                    disabled={!!busy || (newAgent !== '' && !isAddress(newAgent)) || (!newAgent && /^0x0+$/.test(w.live.agent))}
-                    onClick={async () => {
-                      const b = await pub.getBlock({ blockTag: 'latest' });
-                      await tx(newAgent ? 'Rotate the agent key' : 'Renew the agent key', 'setAgent', [getAddress(newAgent || w.live.agent), b.timestamp + BigInt(newDays * DAY) - 600n], () => setNewAgent(''));
+                    disabled={!!busy || (newAgent !== '' && !isAddress(newAgent)) || (!newAgent && /^0x0+$/.test(live.agent))}
+                    onClick={() => {
+                      const key = getAddress(newAgent || live.agent);
+                      const days = newDays;
+                      void tx(newAgent ? 'Rotate the agent key' : 'Renew the agent key', 'setAgent', async () => {
+                        const b = await pub.getBlock({ blockTag: 'latest' });
+                        return [key, b.timestamp + BigInt(days * DAY) - 600n];
+                      }, () => setNewAgent(''));
                     }}
                   >
                     {newAgent ? `Rotate, valid ${newDays} days` : `Renew for ${newDays} days`}
                   </button>
-                  {!/^0x0+$/.test(w.live.agent) && (
+                  {!/^0x0+$/.test(live.agent) && (
                     <button type="button" className="btn ghost small" disabled={!!busy} onClick={() => void tx('Revoke the agent key', 'setAgent', ['0x0000000000000000000000000000000000000000', 0n])}>
                       Revoke
                     </button>
@@ -551,11 +600,11 @@ export function WalletDetail() {
           </Panel>
 
           <Panel title="Pending loosenings" sub="Every change that gives the agent more power waits 48 hours here, where you and your guardian can cancel it.">
-            {w.live.pendingLoosenings.length === 0 ? (
+            {live.pendingLoosenings.length === 0 ? (
               <p className="muted">Nothing pending. The rules are exactly as shown.</p>
             ) : (
               <ul className="pending">
-                {w.live.pendingLoosenings.map((q) => {
+                {live.pendingLoosenings.map((q) => {
                   const n = notes[q.op.toLowerCase()];
                   const isUnfreeze = bal && q.op.toLowerCase() === bal.opUnfreeze.toLowerCase();
                   const ready = now >= q.readyAt;
@@ -616,7 +665,7 @@ export function WalletDetail() {
                 })}
               </ul>
             )}
-            {w.live.frozen && isOwner && bal && !w.live.pendingLoosenings.some((q) => q.op.toLowerCase() === bal.opUnfreeze.toLowerCase()) && (
+            {live.frozen && isOwner && bal && !live.pendingLoosenings.some((q) => q.op.toLowerCase() === bal.opUnfreeze.toLowerCase()) && (
               <button type="button" className="btn ghost small" style={{ marginTop: '1rem' }} disabled={!!busy} onClick={() => void tx('Queue the unfreeze', 'queue', [bal.opUnfreeze])}>
                 Queue unfreeze (48 h)
               </button>
@@ -637,8 +686,11 @@ export function WalletDetail() {
                   <button
                     type="button"
                     className="btn coin small"
-                    disabled={!!busy || !(Number(wAmt) > 0) || (bal ? parseUnits(wAmt || '0', 6) > bal.usdc : true)}
-                    onClick={() => void tx('Withdraw', 'withdraw', [USDC, parseUnits(wAmt, 6)], () => setWAmt(''))}
+                    disabled={!!busy || !bal || (usdcUnits(wAmt) ?? 0n) <= 0n || (usdcUnits(wAmt) ?? 0n) > bal.usdc}
+                    onClick={() => {
+                      const amount = usdcUnits(wAmt);
+                      if (amount && amount > 0n) void tx('Withdraw', 'withdraw', [USDC, amount], () => setWAmt(''));
+                    }}
                   >
                     {busy === 'Withdraw' ? <><Spinner /> Withdrawing</> : `Withdraw to ${short(bal?.owner)}`}
                   </button>

@@ -34,8 +34,13 @@ export interface ResolvedArbiter {
 
 export class ArbiterUnavailableError extends Error {}
 
+/**
+ * `config.escrow` and `config.registry` must already be checked by the caller (pinned escrow, registry
+ * read from the escrow on-chain); `chainId` is the caller's own, never the API's.
+ */
 export async function resolveArbiter(o: {
   config: ApiConfig;
+  chainId: number;
   pub: PublicClient;
   trustDevArbiter?: boolean;
   fetchImpl?: typeof fetch;
@@ -47,7 +52,7 @@ export async function resolveArbiter(o: {
   let composeHash: Hex | null = null;
   let settings: ArbiterSettings = { allowedImages: [] };
   if (o.trustDevArbiter) {
-    if (o.config.chainId !== 31337) throw new Error('trustDevArbiter is only allowed on a local devnet');
+    if (o.chainId !== 31337 || o.config.chainId !== 31337) throw new Error('trustDevArbiter is only allowed on a local devnet');
     const info = (await (await f(`${o.config.arbiterUrl}/info`)).json()) as { signer: Address; sealPublicKey: Hex };
     signer = getAddress(info.signer);
     sealPublicKey = info.sealPublicKey;
@@ -57,7 +62,7 @@ export async function resolveArbiter(o: {
     sealPublicKey = id.sealPublicKey;
     composeHash = id.composeHash;
     settings = arbiterSettingsFromCompose(id.appCompose);
-    if (settings.chainId !== undefined && settings.chainId !== o.config.chainId) throw new ArbiterUnavailableError('arbiter is pinned to another chain');
+    if (settings.chainId !== undefined && settings.chainId !== o.chainId) throw new ArbiterUnavailableError('arbiter is pinned to another chain');
     if (settings.escrow && getAddress(settings.escrow) !== getAddress(o.config.escrow)) throw new ArbiterUnavailableError('arbiter is pinned to another escrow');
   }
 

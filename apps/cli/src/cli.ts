@@ -1,6 +1,6 @@
 // `proofyr` command line for bounty posters.
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createPublicClient, createWalletClient, defineChain, formatUnits, http, parseAbi, parseUnits, type Address, type Chain, type Hex, type PublicClient } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -13,16 +13,17 @@ export const USAGE = `proofyr - post and manage Proofyr bounties
   proofyr init <dir>                              write an example bounty folder
   proofyr check <dir> [--reward N] [--hours H]    build the terms, ask the arbiter, run every pre-flight check (no funds move)
   proofyr post <dir> --reward N --hours H [--yes] post the bounty (without --yes: show the plan only)
-  proofyr publish <dir>                           re-publish the terms of a posted bounty (if publishing failed)
+  proofyr publish <dir>                           finish a post: find the task it created and publish its terms
   proofyr status <taskId>                         live trust facts of a bounty
   proofyr cancel <taskId> [--yes]                 get the reward back while nobody has committed
   proofyr refund <taskId> [--yes]                 return the reward after the payout window closed without a winner
   proofyr mine                                    bounties posted by your address
 
   N is in token units (e.g. 5 = 5 USDC). H is the duration in hours.
+  post refuses a folder that already posted a bounty; --force posts another one from it.
 
 Environment
-  PROOFYR_POSTER_KEY_FILE   file holding your wallet private key (or PROOFYR_POSTER_KEY)
+  PROOFYR_POSTER_KEY_FILE   file holding your wallet private key, readable only by you (or PROOFYR_POSTER_KEY)
   PROOFYR_API_URL           default https://proofyr.com/api
   PROOFYR_RPC_URL           default https://rpc.elysium.kinetiq.xyz
   PROOFYR_CHAIN_ID          default 99901 (Elysium)
@@ -41,6 +42,8 @@ export interface CliDeps {
   publicClient?: PublicClient;
 }
 
+const BOOLEAN_FLAGS = new Set(['yes', 'force']);
+
 function parseArgs(argv: string[]): { pos: string[]; flags: Record<string, string | true> } {
   const pos: string[] = [];
   const flags: Record<string, string | true> = {};
@@ -49,7 +52,7 @@ function parseArgs(argv: string[]): { pos: string[]; flags: Record<string, strin
     if (a.startsWith('--')) {
       const k = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--') && k !== 'yes') {
+      if (next !== undefined && !next.startsWith('--') && !BOOLEAN_FLAGS.has(k)) {
         flags[k] = next;
         i++;
       } else flags[k] = true;
@@ -59,18 +62,54 @@ function parseArgs(argv: string[]): { pos: string[]; flags: Record<string, strin
 }
 
 const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x), 2);
+const save = (file: string, v: unknown) => writeFileSync(file, json(v), { mode: 0o600 });
+
+/** `.proofyr-post.json`: what a post sent, so it can be finished, and is never sent twice by accident. */
+interface PostRecord {
+  status: 'creating' | 'created' | 'published' | 'failed';
+  termsHash: Hex;
+  terms: TaskTerms;
+  createTx?: Hex;
+  taskId?: string;
+  failure?: string;
+  [k: string]: unknown;
+}
+
+function readKeyFile(file: string): string {
+  if (process.platform !== 'win32' && (statSync(file).mode & 0o077) !== 0) {
+    throw new Error(`${file} can be read by other users of this machine. Run: chmod 600 ${file}`);
+  }
+  return readFileSync(file, 'utf8').trim();
+}
+
+function chainIdOf(env: NodeJS.ProcessEnv): number {
+  const id = Number(env.PROOFYR_CHAIN_ID ?? 99901);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error('PROOFYR_CHAIN_ID must be a positive integer');
+  return id;
+}
+
+function apiUrlOf(env: NodeJS.ProcessEnv, chainId: number): string {
+  const apiUrl = (env.PROOFYR_API_URL || 'https://proofyr.com/api').replace(/\/+$/, '');
+  if (!apiUrl.startsWith('https://') && chainId !== 31337) throw new Error('PROOFYR_API_URL must use https');
+  return apiUrl;
+}
+
+function taskIdArg(arg: string | undefined, usage: string): string {
+  if (!arg || !/^\d{1,78}$/.test(arg) || BigInt(arg) >= 2n ** 256n) throw new Error(usage);
+  return BigInt(arg).toString();
+}
 
 function poster(d: CliDeps): PosterClient {
   const env = d.env;
   let key = env.PROOFYR_POSTER_KEY?.trim();
-  if (!key && env.PROOFYR_POSTER_KEY_FILE) key = readFileSync(env.PROOFYR_POSTER_KEY_FILE, 'utf8').trim();
+  if (!key && env.PROOFYR_POSTER_KEY_FILE) key = readKeyFile(env.PROOFYR_POSTER_KEY_FILE);
   if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key)) throw new Error('set PROOFYR_POSTER_KEY_FILE to a file holding your 0x-prefixed private key');
-  const chainId = Number(env.PROOFYR_CHAIN_ID ?? 99901);
+  const chainId = chainIdOf(env);
   const rpcUrl = env.PROOFYR_RPC_URL || 'https://rpc.elysium.kinetiq.xyz';
-  const apiUrl = env.PROOFYR_API_URL || 'https://proofyr.com/api';
+  const apiUrl = apiUrlOf(env, chainId);
   const trustDev = env.PROOFYR_TRUST_DEV_ARBITER === '1';
   if (trustDev && chainId !== 31337) throw new Error('PROOFYR_TRUST_DEV_ARBITER is only allowed on a local devnet');
-  if (!apiUrl.startsWith('https://') && chainId !== 31337) throw new Error('PROOFYR_API_URL must use https');
+  if (!rpcUrl.startsWith('https://') && chainId !== 31337) throw new Error('PROOFYR_RPC_URL must use https');
   const chain = d.chain ?? defineChain({ id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'HYPE', symbol: 'HYPE', decimals: 18 }, rpcUrls: { default: { http: [rpcUrl] } } });
   const transport = http(rpcUrl, { retryCount: 3, timeout: 30_000 });
   const walletClient = createWalletClient({ account: privateKeyToAccount(key as Hex), chain, transport });
@@ -83,7 +122,29 @@ async function tokenUnits(p: PosterClient, d: CliDeps, amount: string, token?: A
   if (!t) throw new Error('give --token for this chain');
   const pub = d.publicClient ?? createPublicClient({ transport: http(d.env.PROOFYR_RPC_URL || 'https://rpc.elysium.kinetiq.xyz') });
   const decimals = await pub.readContract({ address: t, abi: parseAbi(['function decimals() view returns (uint8)']), functionName: 'decimals' });
-  return { token: t, units: parseUnits(amount, decimals), decimals };
+  const m = /^(\d{1,30})(?:\.(\d+))?$/.exec(amount);
+  if (!m) throw new Error(`--reward must be a plain amount such as 5 or 2.5, got "${amount}"`);
+  if ((m[2]?.length ?? 0) > decimals) throw new Error(`--reward has more than ${decimals} decimals, the most this token supports`);
+  const units = parseUnits(amount, decimals);
+  if (units <= 0n) throw new Error('--reward must be more than 0');
+  return { token: t, units, decimals };
+}
+
+function hoursArg(v: string | true): number {
+  if (typeof v !== 'string' || !/^\d{1,6}(\.\d+)?$/.test(v) || !(Number(v) > 0)) throw new Error(`--hours must be a positive number, got "${String(v)}"`);
+  return Math.round(Number(v) * 3600);
+}
+
+/** Settle a record whose create transaction was sent but whose outcome was never seen. */
+async function resolveRecord(p: PosterClient, record: string, rec: PostRecord): Promise<PostRecord> {
+  if (rec.taskId || !rec.createTx || rec.status === 'failed') return rec;
+  const found = await p.findCreatedTask(rec.createTx, rec.termsHash);
+  if (found.state === 'pending') throw new Error(`create transaction ${rec.createTx} is not mined yet. Wait a minute, then run this again (do not post again)`);
+  const next: PostRecord = found.state === 'created'
+    ? { ...rec, status: 'created', taskId: found.taskId }
+    : { ...rec, status: 'failed', failure: found.reason };
+  save(record, next);
+  return next;
 }
 
 export async function run(argv: string[], d: CliDeps): Promise<number> {
@@ -113,7 +174,7 @@ export async function run(argv: string[], d: CliDeps): Promise<number> {
         }
         const token = typeof flags.token === 'string' ? (flags.token as Address) : undefined;
         const { token: t, units, decimals } = await tokenUnits(p, d, String(flags.reward), token);
-        const durationSec = Math.round(Number(flags.hours) * 3600);
+        const durationSec = hoursArg(flags.hours);
         const plan = await p.plan(terms, { reward: units, durationSec, token: t });
         out(json({
           reward: formatUnits(plan.reward, decimals), fee: formatUnits(plan.fee, decimals), token: plan.token,
@@ -126,11 +187,29 @@ export async function run(argv: string[], d: CliDeps): Promise<number> {
           return 0;
         }
         const record = join(arg, '.proofyr-post.json');
+        if (existsSync(record) && flags.force !== true) {
+          const rec = await resolveRecord(p, record, JSON.parse(readFileSync(record, 'utf8')) as PostRecord);
+          if (rec.status !== 'failed') {
+            const what = rec.taskId ? `bounty #${rec.taskId} was already posted from this folder` : 'a post from this folder stopped before its create transaction was recorded';
+            const next = rec.taskId
+              ? (rec.status === 'published' ? '' : ` Finish it with: proofyr publish ${arg}.`)
+              : ' Check "proofyr mine" first.';
+            throw new Error(`${what} (${record}).${next} To post another bounty from this folder anyway, re-run with --force`);
+          }
+        }
+        let createTx: Hex | undefined;
         const r = await p.postTask(terms, {
           reward: units, durationSec, token: t,
-          onBeforeCreate: (tm, h) => writeFileSync(record, json({ status: 'creating', termsHash: h, terms: tm })),
+          onBeforeCreate: (tm, h) => save(record, { status: 'creating', termsHash: h, terms: tm } satisfies PostRecord),
+          onCreateSent: (tx) => {
+            createTx = tx;
+            save(record, { status: 'creating', termsHash, terms, createTx: tx } satisfies PostRecord);
+          },
+        }).catch((e: unknown) => {
+          if (createTx) throw new Error(`${(e as Error).message}. The create transaction ${createTx} was sent: run "proofyr publish ${arg}" to finish (do not post again)`);
+          throw e;
         });
-        writeFileSync(record, json({ status: r.published ? 'published' : 'created', ...r, terms }));
+        save(record, { status: r.published ? 'published' : 'created', ...r, terms } satisfies PostRecord);
         out(json({ taskId: r.taskId, createTx: r.createTx, approveTx: r.approveTx, published: r.published }));
         if (!r.published) {
           err(`terms not published yet (${r.publishError}). Retry: proofyr publish ${arg}   or get the funds back: proofyr cancel ${r.taskId} --yes`);
@@ -143,29 +222,31 @@ export async function run(argv: string[], d: CliDeps): Promise<number> {
         if (!arg) throw new Error('usage: proofyr publish <dir>');
         const record = join(arg, '.proofyr-post.json');
         if (!existsSync(record)) throw new Error(`${record} not found`);
-        const rec = JSON.parse(readFileSync(record, 'utf8')) as { taskId?: string; terms: TaskTerms };
-        if (!rec.taskId) throw new Error('no task id recorded: the bounty was never created (nothing was locked)');
-        await poster(d).publishTerms(rec.taskId, rec.terms);
-        writeFileSync(record, json({ ...rec, status: 'published', published: true }));
+        const p = poster(d);
+        const rec = await resolveRecord(p, record, JSON.parse(readFileSync(record, 'utf8')) as PostRecord);
+        if (rec.status === 'failed') throw new Error(`the bounty was never created (${rec.failure ?? 'create failed'}): nothing was locked, you can post again`);
+        if (!rec.taskId) throw new Error('no create transaction was recorded: the post stopped before or while sending it. Check "proofyr mine"; if the bounty is not there, nothing was locked and you can post again with --force');
+        await p.publishTerms(rec.taskId, rec.terms);
+        save(record, { ...rec, status: 'published', published: true });
         out(`terms of bounty #${rec.taskId} published`);
         return 0;
       }
       case 'status': {
-        if (!arg) throw new Error('usage: proofyr status <taskId>');
-        const apiUrl = (d.env.PROOFYR_API_URL || 'https://proofyr.com/api').replace(/\/+$/, '');
-        const r = await fetch(`${apiUrl}/tasks/${BigInt(arg)}/trust`);
+        const id = taskIdArg(arg, 'usage: proofyr status <taskId>');
+        const apiUrl = apiUrlOf(d.env, chainIdOf(d.env));
+        const r = await fetch(`${apiUrl}/tasks/${id}/trust`, { signal: AbortSignal.timeout(30_000) });
         out(json(await r.json()));
         return r.ok ? 0 : 1;
       }
       case 'cancel':
       case 'refund': {
-        if (!arg) throw new Error(`usage: proofyr ${cmd} <taskId> --yes`);
+        const id = taskIdArg(arg, `usage: proofyr ${cmd} <taskId> --yes`);
         if (flags.yes !== true) {
-          out(`this sends a ${cmd} transaction for bounty #${arg}. Re-run with --yes to do it.`);
+          out(`this sends a ${cmd} transaction for bounty #${id}. Re-run with --yes to do it.`);
           return 0;
         }
         const p = poster(d);
-        const tx = cmd === 'cancel' ? await p.cancel(arg) : await p.refund(arg);
+        const tx = cmd === 'cancel' ? await p.cancel(id) : await p.refund(id);
         out(`${cmd} done: ${tx}`);
         return 0;
       }

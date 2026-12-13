@@ -1,7 +1,7 @@
 {
   "name": "@proofyr/cli",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "description": "Proofyr command line for bounty posters: check, post, cancel and refund bounties safely",
   "engines": { "node": ">=22.18" },
@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@proofyr/core": "0.2.1",
-    "@proofyr/sdk": "0.2.1",
+    "@proofyr/sdk": "0.2.2",
     "viem": "^2.58.13"
   },
   "devDependencies": {

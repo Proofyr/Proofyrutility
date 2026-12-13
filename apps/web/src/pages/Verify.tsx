@@ -108,7 +108,7 @@ export function Verify() {
     try {
       begin();
       const nonce = randomBytes(32);
-      const r = await fetch(`${cfg.arbiterUrl}/attestation?nonce=${toHex(nonce)}`);
+      const r = await fetch(`${cfg.arbiterUrl}/attestation?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(30_000) });
       if (!r.ok) throw new Error(`the arbiter answered HTTP ${r.status}`);
       const body = (await r.json()) as { attestation: string; signer: Address; sealPublicKey: Hex; appCompose: string; composeHash: Hex };
       const att = decodeAttestation(body.attestation);
@@ -140,11 +140,14 @@ export function Verify() {
       if (bootEnd < 0 || measured.length !== 1) throw new Error('no single boot-time compose hash in the log');
       if (bytesToHex(eventPayloadBytes(measured[0]!.payload)).toLowerCase() !== computed) throw new Error('the served app definition differs from the one measured at boot');
       const settings = arbiterSettingsFromCompose(body.appCompose);
-      if (settings.escrow && getAddress(settings.escrow) !== getAddress(cfg.escrow)) throw new Error('the arbiter is pinned to a different escrow');
-      if (settings.chainId !== undefined && settings.chainId !== cfg.chainId) throw new Error('the arbiter is pinned to a different chain');
+      // an arbiter that does not name its escrow and chain could sign awards for any deployment
+      if (!settings.escrow) throw new Error('the arbiter does not pin an escrow contract');
+      if (getAddress(settings.escrow) !== getAddress(cfg.escrow)) throw new Error('the arbiter is pinned to a different escrow');
+      if (settings.chainId === undefined) throw new Error('the arbiter does not pin a chain');
+      if (settings.chainId !== cfg.chainId) throw new Error('the arbiter is pinned to a different chain');
       setCompose(body.appCompose);
       const sandboxes = settings.allowedImages.map((i) => (/foundry/.test(i) ? 'Foundry (Solidity)' : /^node@/.test(i) ? 'Node.js' : i.split('@')[0]!));
-      end('ok', <>Code hash <Hx v={computed} />, pinned to escrow <Hx v={settings.escrow ?? '?'} n={4} /> on chain {settings.chainId}. Sandboxes: {sandboxes.join(', ') || 'none listed'}.</>);
+      end('ok', <>Code hash <Hx v={computed} />, pinned to escrow <Hx v={settings.escrow} n={4} /> on chain {settings.chainId}. Sandboxes: {sandboxes.join(', ') || 'none listed'}.</>);
       await pause();
 
       begin();

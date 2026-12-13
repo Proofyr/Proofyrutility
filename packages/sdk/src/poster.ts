@@ -20,9 +20,9 @@ import {
   canonicalJson, hiddenTestsContext, randomBytes, toBase64, toHex, utf8, sealJson, termsHash, validateTerms, type FileMap, type TaskTerms, type VerifyOptions,
 } from '@proofyr/core';
 import { resolveArbiter, type ApiConfig, type ResolvedArbiter } from './arbiter.ts';
+import { CANONICAL_USDC, checkedEscrow, registryOf } from './deployments.ts';
 
-/** Canonical USDC per chain (Kinetiq docs); look-alike tokens exist on Elysium. */
-export const CANONICAL_USDC: Record<number, Address> = { 99901: '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65' };
+export { CANONICAL_USDC };
 
 const ESCROW_ABI = parseAbi([
   'function createTask(address token, uint256 reward, uint64 deadline, bytes32 termsHash) returns (uint256)',
@@ -69,6 +69,11 @@ export interface PosterOptions {
   walletClient: WalletClient;
   publicClient?: PublicClient;
   rpcUrl?: string;
+  /**
+   * Local devnets only: the escrow to use instead of the API's. On chains with an official
+   * deployment the official escrow is always used and anything else is refused.
+   */
+  escrow?: Address;
   /** local devnets only */
   trustDevArbiter?: boolean;
   fetchImpl?: typeof fetch;
@@ -107,6 +112,7 @@ export class PosterClient {
 
   constructor(o: PosterOptions) {
     if (!o.walletClient.account) throw new Error('walletClient needs an account');
+    if (o.trustDevArbiter && o.chainId !== 31337) throw new Error('trustDevArbiter is only allowed on a local devnet (chain 31337)');
     this.o = { ...o, apiUrl: o.apiUrl.replace(/\/+$/, '') };
     this.f = o.fetchImpl ?? fetch;
     this.w = o.walletClient;
@@ -140,8 +146,13 @@ export class PosterClient {
     const [chainId, cfg] = await Promise.all([this.pub.getChainId(), this.api<ApiConfig>('/config')]);
     if (chainId !== this.chainId) throw new Error(`RPC chain ${chainId} != expected ${this.chainId}`);
     if (cfg.status !== 200 || cfg.json.chainId !== this.chainId) throw new Error('API serves a different chain');
-    const config = { ...cfg.json, escrow: getAddress(cfg.json.escrow), registry: getAddress(cfg.json.registry) };
-    const arbiter = await resolveArbiter({ config, pub: this.pub, trustDevArbiter: this.o.trustDevArbiter, fetchImpl: this.o.fetchImpl, verifyOptions: this.o.verifyOptions });
+    // the official escrow on real chains, whatever the API says; the registry is the escrow's own.
+    // Only the arbiter URL is taken from the API, and that arbiter must be in the on-chain registry.
+    const escrow = checkedEscrow(this.chainId, cfg.json.escrow, this.o.escrow);
+    const config: ApiConfig = { ...cfg.json, escrow, registry: await registryOf(this.pub, this.chainId, escrow) };
+    const arbiter = await resolveArbiter({
+      config, chainId: this.chainId, pub: this.pub, trustDevArbiter: this.o.trustDevArbiter, fetchImpl: this.o.fetchImpl, verifyOptions: this.o.verifyOptions,
+    });
     this.ctx = { config, arbiter, at: Date.now() };
     return this.ctx;
   }
@@ -153,8 +164,15 @@ export class PosterClient {
       Object.fromEntries(Object.entries(files).map(([p, c]) => [p, draft.encoding === 'base64' ? c : toBase64(utf8(c))]));
 
     const allowed = arbiter.settings.allowedImages;
-    const image = draft.image ?? allowed[0];
-    if (!image) throw new PostRefusedError('no sandbox image given and the arbiter does not publish an allowlist');
+    const usable = this.chainId === 31337 ? allowed : allowed.filter((i) => !judgedByExitCodeOnly(i));
+    const image = draft.image ?? usable[0];
+    if (!image) throw new PostRefusedError('no sandbox image given and the arbiter does not publish a usable allowlist');
+    if (this.chainId !== 31337 && judgedByExitCodeOnly(image)) {
+      throw new PostRefusedError(
+        'plain node images are paused: the live arbiter judges them by exit code alone, which a solution can fake. ' +
+          'Use the Foundry sandbox until the arbiter with a test harness is live.',
+      );
+    }
     if (allowed.length && !allowed.includes(image)) throw new PostRefusedError(`the arbiter does not run image ${image}; allowed: ${allowed.join(', ')}`);
 
     const test = {
@@ -221,6 +239,7 @@ export class PosterClient {
 
     const deadline = o.deadline ?? (o.durationSec !== undefined ? now + o.durationSec : undefined);
     if (deadline === undefined) throw new PostRefusedError('give a deadline or a duration');
+    if (!Number.isSafeInteger(deadline)) throw new PostRefusedError('the deadline must be a whole number of seconds');
     // keep a 5-minute margin so the transaction still lands inside the escrow's bounds
     if (deadline < now + Number(minDur) + 300 || deadline > now + Number(maxDur) - 300) {
       throw new PostRefusedError(`deadline must be between ${Number(minDur) / 3600}h and ${Number(maxDur) / 86400}d from now`);
@@ -242,11 +261,17 @@ export class PosterClient {
   /**
    * Check everything, then approve (exact amount) -> createTask -> publish terms.
    * `onBeforeCreate` runs right before the funds move: persist the terms there, so they can be
-   * re-published with publishTerms() if anything fails afterwards.
+   * re-published with publishTerms() if anything fails afterwards. `onCreateSent` gets the
+   * createTask hash the moment it is sent: persist it too, so a lost receipt (timeout, crash) can be
+   * looked up instead of posting, and locking, a second time.
    */
   async postTask(
     terms: TaskTerms,
-    o: { reward: bigint; deadline?: number; durationSec?: number; token?: Address; onBeforeCreate?: (terms: TaskTerms, termsHash: Hex) => void | Promise<void> },
+    o: {
+      reward: bigint; deadline?: number; durationSec?: number; token?: Address;
+      onBeforeCreate?: (terms: TaskTerms, termsHash: Hex) => void | Promise<void>;
+      onCreateSent?: (createTx: Hex) => void | Promise<void>;
+    },
   ): Promise<PostResult> {
     await this.checkTerms(terms);
     const plan = await this.plan(terms, o);
@@ -254,6 +279,7 @@ export class PosterClient {
     const h = termsHash(terms);
     const send = async (address: Address, abi: typeof ESCROW_ABI | typeof ERC20_ABI, functionName: string, args: unknown[]) => {
       const hash = await this.w.writeContract({ address, abi, functionName, args, account: this.w.account!, chain: this.w.chain ?? null } as never);
+      if (functionName === 'createTask') await o.onCreateSent?.(hash);
       const rcpt = await this.pub.waitForTransactionReceipt({ hash });
       if (rcpt.status !== 'success') throw new Error(`${functionName} reverted (${hash})`);
       return rcpt;
@@ -266,16 +292,7 @@ export class PosterClient {
     }
     await o.onBeforeCreate?.(terms, h);
     const rcpt = await send(config.escrow, ESCROW_ABI, 'createTask', [plan.token, plan.reward, BigInt(plan.deadline), h]);
-    let taskId: bigint | undefined;
-    for (const log of rcpt.logs) {
-      if (getAddress(log.address) !== config.escrow) continue;
-      try {
-        const ev = decodeEventLog({ abi: ESCROW_ABI, data: log.data, topics: log.topics });
-        if (ev.eventName === 'TaskCreated') taskId = ev.args.taskId;
-      } catch {
-        /* other event */
-      }
-    }
+    const taskId = createdTaskId(rcpt.logs, config.escrow);
     if (taskId === undefined) throw new Error(`TaskCreated not found in ${rcpt.transactionHash}`);
     this.log(`task ${taskId} created: ${plan.reward} locked until ${new Date(plan.deadline * 1000).toISOString()}`);
 
@@ -287,10 +304,33 @@ export class PosterClient {
         published = true;
       } catch (e) {
         publishError = (e as Error).message;
-        await new Promise((r) => setTimeout(r, 2000 * 2 ** i));
+        if (i < 3) await new Promise((r) => setTimeout(r, 2000 * 2 ** i));
       }
     }
     return { taskId: taskId.toString(), termsHash: h, createTx: rcpt.transactionHash, approveTx, published, publishError: published ? undefined : publishError };
+  }
+
+  /**
+   * The task a createTask transaction made, for when its receipt was lost (timeout, crash).
+   * `pending`: not mined yet (or unknown to this node), so wait and look again, and do NOT post again.
+   * `failed`: it reverted, so nothing was locked. The task must also carry `termsHash`, if given.
+   */
+  async findCreatedTask(createTx: Hex, expectTermsHash?: Hex): Promise<{ state: 'created'; taskId: string } | { state: 'pending' } | { state: 'failed'; reason: string }> {
+    const { config } = await this.context();
+    let rcpt;
+    try {
+      rcpt = await this.pub.getTransactionReceipt({ hash: createTx });
+    } catch {
+      return { state: 'pending' };
+    }
+    if (rcpt.status !== 'success') return { state: 'failed', reason: `createTask reverted (${createTx})` };
+    const id = createdTaskId(rcpt.logs, config.escrow);
+    if (id === undefined) return { state: 'failed', reason: `${createTx} did not create a task on the escrow` };
+    if (expectTermsHash) {
+      const t = await this.pub.readContract({ address: config.escrow, abi: ESCROW_ABI, functionName: 'getTask', args: [id] });
+      if (t.termsHash.toLowerCase() !== expectTermsHash.toLowerCase()) return { state: 'failed', reason: `task ${id} carries other terms` };
+    }
+    return { state: 'created', taskId: id.toString() };
   }
 
   /** Publish (or re-publish) the terms of a task already created on-chain. Idempotent. */
@@ -334,4 +374,26 @@ export class PosterClient {
     const r = await this.api<{ tasks: unknown[] }>(`/tasks?poster=${this.address}&limit=${limit}`);
     return r.json.tasks ?? [];
   }
+}
+
+/**
+ * Images the live arbiter judges by the test command's exit code alone. Solution code runs in the
+ * same process as the tests there, so a solution can exit 0 itself; posting on them is refused
+ * until an arbiter with its own test harness is registered.
+ */
+function createdTaskId(logs: readonly { address: Address; data: Hex; topics: readonly Hex[] }[], escrow: Address): bigint | undefined {
+  for (const log of logs) {
+    if (getAddress(log.address) !== getAddress(escrow)) continue;
+    try {
+      const ev = decodeEventLog({ abi: ESCROW_ABI, data: log.data, topics: log.topics as [Hex, ...Hex[]] });
+      if (ev.eventName === 'TaskCreated') return ev.args.taskId;
+    } catch {
+      /* other event */
+    }
+  }
+  return undefined;
+}
+
+export function judgedByExitCodeOnly(image: string): boolean {
+  return /^(docker\.io\/)?(library\/)?node[@:]/.test(image);
 }

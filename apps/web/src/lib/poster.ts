@@ -18,10 +18,22 @@ export const poster = (walletClient: WalletClient, log?: (m: string) => void) =>
 
 const SKIP = /(^|\/)(node_modules|\.git|\.DS_Store|Thumbs\.db)(\/|$)/;
 
-/** Read picked files (a folder or single files) into path -> base64, dropping the top folder name. */
+/** What one drop may bring in before anything is read (the post form then applies the exact limits). */
+const PICK_MAX_FILES = 1000;
+const PICK_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Read picked files (a folder or single files) into path -> base64, dropping the top folder name.
+ * Sizes are checked before reading, so dropping a huge folder fails at once instead of freezing the tab.
+ */
 export async function readPicked(files: FileList | File[]): Promise<Record<string, string>> {
-  const list = [...files];
-  const rel = list.map((f) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name);
+  const all = [...files];
+  const relOf = (f: File) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+  const list = all.filter((f) => !SKIP.test(relOf(f)));
+  if (list.length > PICK_MAX_FILES) throw new Error(`That is ${list.length} files; a bounty can hold at most 500. Pick the folder that has only the code agents need.`);
+  const bytes = list.reduce((n, f) => n + f.size, 0);
+  if (bytes > PICK_MAX_BYTES) throw new Error(`Those files add up to ${(bytes / 1024 / 1024).toFixed(1)} MB; a bounty can hold at most 4 MB. Leave out build output and data files.`);
+  const rel = list.map(relOf);
   const strip = rel.every((p) => p.includes('/')) && new Set(rel.map((p) => p.split('/')[0])).size === 1;
   const out: Record<string, string> = {};
   for (let i = 0; i < list.length; i++) {
@@ -110,7 +122,7 @@ export interface Template {
     command: string;
     workspace: Record<string, string>;
     hidden: Record<string, string>;
-    /** sandbox image; absent = the arbiter's default (Node.js) */
+    /** sandbox image; absent = a plain Node.js image */
     image?: string;
     limits?: { timeoutSec: number; memoryMb: number; runs: number };
   };
@@ -122,12 +134,21 @@ export const TEMPLATES: Template[] = [
   { id: 'audit', name: 'Audit a smart contract', blurb: 'Seal an exploit against your Solidity contract. Pays when the attack fails and your Foundry tests still pass.', example: EXAMPLE_AUDIT },
 ];
 
+/**
+ * Plain Node.js sandboxes are paused: the live arbiter judges them by the test command's exit code
+ * alone, which a solution can fake. They reopen with the arbiter upgrade. The SDK refuses them too.
+ */
+export const NODE_PAUSED = true;
+export const templateOpen = (t: Template) => !NODE_PAUSED || !!t.example.image;
+
 // Terms are saved here right before funds move, so a failed publish can be retried from any page load.
 const KEY = 'proofyr.pending-terms';
 export interface Pending {
   termsHash: string;
   terms: TaskTerms;
   taskId?: string;
+  /** the createTask transaction, once sent: its receipt tells whether the bounty exists */
+  createTx?: `0x${string}`;
   savedAt: number;
 }
 export const pending = {

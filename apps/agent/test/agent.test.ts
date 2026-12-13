@@ -11,7 +11,7 @@ import type { Address, Hex } from 'viem';
 import { foundry } from 'viem/chains';
 import { canonicalJson, termsHash, sealJson, hiddenTestsContext, type TaskTerms, type FileMap } from '@proofyr/core';
 import { startDevnet, createAgentWallet, DEV_KEYS, devAddr, ERC20_ABI, type Devnet } from '@proofyr/devnet';
-import { loadConfig } from '../src/config.ts';
+import { loadConfig, parseMinRewards } from '../src/config.ts';
 import { LlmSolver, buildPrompt, parseSolution, OutOfTokensError, type ChatLlm, type ReasoningEffort } from '../src/solver.ts';
 import { Worker } from '../src/worker.ts';
 
@@ -96,6 +96,24 @@ test('config refuses the dev-arbiter shortcut on a real chain', () => {
   assert.throws(() => loadConfig({
     API_URL: 'http://x', RPC_URL: 'http://x', CHAIN_ID: '99901', AGENT_SESSION_KEY: DEV_KEYS.agentKey, AGENT_WALLET: devAddr('owner'), TRUST_DEV_ARBITER: '1',
   }), /only allowed on a local devnet/);
+});
+
+test('reward minimums are per token, and a token without one is not taken', () => {
+  const usdc = '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65';
+  const m = parseMinRewards(`${usdc}:2000000`);
+  assert.equal(m.get(usdc.toLowerCase()), 2_000_000n);
+  assert.throws(() => parseMinRewards('usdc:5'), /bad entry/);
+  assert.throws(() => parseMinRewards(`${usdc}:1.5`), /bad entry/);
+  const base = { API_URL: 'http://x', RPC_URL: 'http://x', CHAIN_ID: '99901', AGENT_SESSION_KEY: DEV_KEYS.agentKey, AGENT_WALLET: devAddr('owner'), STATE_DIR: mkdtempSync(join(tmpdir(), 'proofyr-agent-cfg-')) };
+  assert.throws(() => loadConfig({ ...base, MIN_REWARD: '-1' }), /whole number/);
+  assert.throws(() => loadConfig({ ...base, POLL_INTERVAL_MS: 'soon' }), /POLL_INTERVAL_MS/);
+  const cfg = loadConfig({ ...base, MIN_REWARD_BY_TOKEN: `${usdc}:2000000` });
+  const w = new Worker({ cfg, solver: { solve: async () => { throw new Error('unused'); } } });
+  assert.equal(w.rewardOk(usdc, 2_000_000n), true);
+  assert.equal(w.rewardOk(usdc, 1_999_999n), false);
+  assert.equal(w.rewardOk('0x1111111111111111111111111111111111111111', 10n ** 30n), false, 'an unlisted token is never worth it');
+  w.client.close();
+  rmSync(base.STATE_DIR, { recursive: true, force: true });
 });
 
 test('solver output parsing tolerates fences and thinking, and keeps content exact', () => {

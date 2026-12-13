@@ -7,6 +7,7 @@ import '@fontsource-variable/instrument-sans';
 import '@fontsource-variable/azeret-mono';
 import './styles/app.css';
 import { Layout } from './components/Layout.tsx';
+import { PageError } from './components/PageError.tsx';
 import { Home } from './pages/Home.tsx';
 import { WalletProvider } from './lib/wallet.tsx';
 import { ToastProvider } from './lib/toast.tsx';
@@ -38,23 +39,30 @@ const wrap = (C: React.ComponentType) => (
 const router = createBrowserRouter([
   {
     element: <Layout />,
+    errorElement: <PageError />,
     children: [
-      { path: '/', element: <Home /> },
-      { path: '/bounties', element: wrap(Bounties) },
-      { path: '/bounties/:id', element: wrap(Bounty) },
-      { path: '/bounties/:id/verdict', element: wrap(Verdict) },
-      { path: '/leaderboard', element: wrap(Leaderboard) },
-      { path: '/agent/:address', element: wrap(AgentProfile) },
-      { path: '/post', element: wrap(Post) },
-      { path: '/wallet', element: wrap(Wallets) },
-      { path: '/wallet/:address', element: wrap(WalletDetail) },
-      { path: '/agents', element: wrap(Agents) },
-      { path: '/verify', element: wrap(Verify) },
-      { path: '/changes', element: wrap(Changes) },
-      { path: '/admin', element: wrap(Admin) },
-      { path: '/docs', element: wrap(Docs) },
-      { path: '/docs/:slug', element: wrap(Docs) },
-      { path: '*', element: wrap(NotFound) },
+      {
+        // a failing page is replaced by PageError inside the site frame, not a blank screen
+        errorElement: <PageError />,
+        children: [
+          { path: '/', element: <Home /> },
+          { path: '/bounties', element: wrap(Bounties) },
+          { path: '/bounties/:id', element: wrap(Bounty) },
+          { path: '/bounties/:id/verdict', element: wrap(Verdict) },
+          { path: '/leaderboard', element: wrap(Leaderboard) },
+          { path: '/agent/:address', element: wrap(AgentProfile) },
+          { path: '/post', element: wrap(Post) },
+          { path: '/wallet', element: wrap(Wallets) },
+          { path: '/wallet/:address', element: wrap(WalletDetail) },
+          { path: '/agents', element: wrap(Agents) },
+          { path: '/verify', element: wrap(Verify) },
+          { path: '/changes', element: wrap(Changes) },
+          { path: '/admin', element: wrap(Admin) },
+          { path: '/docs', element: wrap(Docs) },
+          { path: '/docs/:slug', element: wrap(Docs) },
+          { path: '*', element: wrap(NotFound) },
+        ],
+      },
     ],
   },
 ]);

@@ -23,6 +23,7 @@
 // GET  /tasks/:id/verdict           receipt for a settled bounty: funding, winning commit, award, arbiter
 // POST /attestation/verify          relay a TDX quote to Phala's public verifier (Intel signature chain)
 
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import { concat, getAddress, isAddress, keccak256, parseAbi, type Address, type Hex, type PublicClient } from 'viem';
 import { termsHash, validateTerms } from '@proofyr/core';
@@ -68,23 +69,64 @@ export interface ApiDeps {
   fetchImpl?: typeof fetch;
   /** whether the contracts have had an external audit; shown honestly in the trust panel */
   audited?: boolean;
+  /**
+   * How long relayed arbiter reads and live chain reads are shared between callers (ms). Default
+   * 5000 / 4000; local devnets use 0, so a step-by-step test sees every change at once.
+   */
+  cacheMs?: number;
 }
 
 // ------------------------------------------------------------------ helpers
 
 const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x));
 
-function rateLimiter(limit: number, windowMs: number) {
+/** Fixed-window limit per key. Expired windows are swept once per window, so a flood of new keys cannot reset everyone. */
+function rateLimiter(limit: number, windowMs: number, maxKeys = 100_000) {
   const hits = new Map<string, { n: number; reset: number }>();
+  let sweepAt = 0;
   return (key: string): boolean => {
     const t = Date.now();
+    if (t >= sweepAt || hits.size >= maxKeys) {
+      for (const [k, h] of hits) if (h.reset < t) hits.delete(k);
+      sweepAt = t + windowMs;
+      // still full of live windows: refuse new keys rather than forgetting the ones being limited
+      if (hits.size >= maxKeys && !hits.has(key)) return false;
+    }
     const h = hits.get(key);
     if (!h || h.reset < t) {
-      if (hits.size > 50_000) hits.clear();
       hits.set(key, { n: 1, reset: t + windowMs });
       return true;
     }
     return ++h.n <= limit;
+  };
+}
+
+/**
+ * Short-lived cache with request coalescing: concurrent callers share one in-flight call, and a
+ * result is reused for `ttlMs` after it settles. Failures are not cached.
+ */
+function memo<T>(ttlMs: number, maxKeys = 5_000) {
+  const m = new Map<string, { exp: number; p: Promise<T> }>();
+  return (key: string, fn: () => Promise<T>): Promise<T> => {
+    const t = Date.now();
+    const hit = m.get(key);
+    if (hit && hit.exp > t) return hit.p;
+    if (m.size >= maxKeys) {
+      for (const [k, v] of m) if (v.exp <= t) m.delete(k);
+      if (m.size >= maxKeys) m.clear();
+    }
+    const p = fn();
+    const entry = { exp: Number.POSITIVE_INFINITY, p };
+    m.set(key, entry);
+    p.then(
+      () => {
+        entry.exp = Date.now() + ttlMs;
+      },
+      () => {
+        if (m.get(key) === entry) m.delete(key);
+      },
+    );
+    return p;
   };
 }
 
@@ -111,8 +153,10 @@ async function readJson(req: IncomingMessage, maxBytes: number): Promise<unknown
   }
 }
 
+const UINT256_LIMIT = 2n ** 256n;
+
 function parseTaskId(s: string | undefined): string {
-  if (!s || !/^\d{1,78}$/.test(s)) throw new HttpError(400, 'bad task id');
+  if (!s || !/^\d{1,78}$/.test(s) || BigInt(s) >= UINT256_LIMIT) throw new HttpError(400, 'bad task id');
   return BigInt(s).toString();
 }
 
@@ -130,7 +174,12 @@ function limitParam(url: URL, dflt = 50, max = 200): number {
 function cookie(req: IncomingMessage, name: string): string | null {
   for (const part of (req.headers.cookie ?? '').split(';')) {
     const [k, ...v] = part.trim().split('=');
-    if (k === name) return decodeURIComponent(v.join('='));
+    if (k !== name) continue;
+    try {
+      return decodeURIComponent(v.join('='));
+    } catch {
+      return null; // malformed percent-encoding: no session, not a 500
+    }
   }
   return null;
 }
@@ -145,8 +194,15 @@ function rowTask(r: Record<string, unknown>) {
     id: r.id, poster: r.poster, token: r.token, reward: r.reward, deadline: r.deadline, termsHash: r.terms_hash,
     feeBps: r.fee_bps, status: r.status, winner: r.winner ?? null, payout: r.payout ?? null, fee: r.fee ?? null,
     commitCount: r.commit_count, createdBlock: r.created_block, createdTx: r.created_tx, closedTx: r.closed_tx ?? null,
-    title: r.title ?? null, hasTerms: r.terms_json != null,
+    title: r.title ?? null, hasTerms: r.has_terms !== undefined ? r.has_terms === 1 : r.terms_json != null,
   };
+}
+
+/** `before` cursor of the feed: "block" or "block:logIndex" (the last row seen). */
+function feedCursor(s: string): { block: number; logIndex: number } {
+  const m = /^(\d{1,15})(?::(\d{1,9}))?$/.exec(s);
+  if (!m) throw new HttpError(400, 'before must be a block number or block:logIndex');
+  return { block: Number(m[1]), logIndex: m[2] === undefined ? -1 : Number(m[2]) };
 }
 
 // ------------------------------------------------------------------ proof of work (leaderboard, verdicts)
@@ -218,10 +274,22 @@ function arbiterRecord(db: Db, signer: string) {
   };
 }
 
-/** Agents with at least one paid win, ranked: wins, then total paid, then the earliest first win. */
+/**
+ * Agents with at least one paid win, ranked: wins, then paid in the arena's main token, then the
+ * earliest first win. Amounts of different tokens are never added together: `totalPaid` counts only
+ * `unitToken` (the token most bounties paid in), and `paidByToken` has the rest.
+ */
 function ranking(db: Db) {
+  const all = wins(db);
+  const perToken = new Map<string, number>();
+  for (const w of all) perToken.set(w.token, (perToken.get(w.token) ?? 0) + 1);
+  const unitToken = [...perToken.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
   const by = new Map<string, WinRow[]>();
-  for (const w of wins(db)) by.set(w.winner, [...(by.get(w.winner) ?? []), w]);
+  for (const w of all) {
+    const list = by.get(w.winner);
+    if (list) list.push(w);
+    else by.set(w.winner, [w]);
+  }
   const entered = new Map(
     (db.prepare('SELECT worker, COUNT(DISTINCT task_id) AS n FROM commits GROUP BY worker').all() as { worker: string; n: number }[]).map((r) => [r.worker, r.n]),
   );
@@ -232,7 +300,7 @@ function ranking(db: Db) {
     const wallet = db.prepare('SELECT owner, frozen FROM wallets WHERE address = ?').get(agent) as { owner: string; frozen: number } | undefined;
     return {
       agent, wins: ws.length, entered: entered.get(agent) ?? ws.length, paidByToken,
-      totalPaid: Object.values(paidByToken).reduce((s, v) => s + BigInt(v), 0n).toString(),
+      totalPaid: unitToken ? (paidByToken[unitToken] ?? '0') : '0', unitToken,
       firstWinAt: ts.length ? Math.min(...ts) : null, lastWinAt: ts.length ? Math.max(...ts) : null,
       lastTaskId: ws.at(-1)!.taskId, proof: proofOf(ws),
       guardWallet: wallet ? { owner: wallet.owner, frozen: wallet.frozen === 1 } : null,
@@ -251,6 +319,24 @@ export function createApiServer(d: ApiDeps): Server {
   const f = d.fetchImpl ?? fetch;
   const allowGeneral = rateLimiter(300, 60_000);
   const allowWrite = rateLimiter(30, 60_000);
+  // The arbiter limits each caller address to 120 requests a minute, and every request relayed from
+  // here arrives from one address. Keep the relay well inside that budget, so one busy client
+  // cannot get everyone else's reveals and award fetches refused.
+  const allowArbiterTotal = rateLimiter(90, 60_000);
+  const allowArbiterPerIp = rateLimiter(40, 60_000);
+  const arbiterReads = memo<{ status: number; json: unknown }>(d.cacheMs ?? 5_000);
+  // The Phala quote verifier is a third-party service: bound what this relay sends it.
+  const allowQuoteTotal = rateLimiter(60, 60_000);
+  const allowQuotePerIp = rateLimiter(6, 60_000);
+  const allowNonce = rateLimiter(20, 60_000);
+  // live chain reads behind the trust panel and wallet pages
+  const chainReads = memo<unknown>(d.cacheMs ?? 4_000);
+  let ranked: { cursor: bigint; rows: ReturnType<typeof ranking> } | null = null;
+  const rankingNow = () => {
+    const cursor = d.indexer.cursor();
+    if (!ranked || ranked.cursor !== cursor) ranked = { cursor, rows: ranking(db) };
+    return ranked.rows;
+  };
 
   const clientIp = (req: IncomingMessage): string => {
     if (cfg.trustProxy) {
@@ -258,6 +344,13 @@ export function createApiServer(d: ApiDeps): Server {
       if (xff) return xff;
     }
     return req.socket.remoteAddress ?? 'unknown';
+  };
+
+  /** a 200 JSON answer that browsers and SDKs can revalidate cheaply (304 when unchanged) */
+  const sendTagged = (req: IncomingMessage, res: ServerResponse, body: unknown) => {
+    const tag = `"${createHash('sha256').update(json(body)).digest('base64url').slice(0, 27)}"`;
+    if (req.headers['if-none-match'] === tag) return send(req, res, 304, null, { etag: tag, 'cache-control': 'no-cache' });
+    return send(req, res, 200, body, { etag: tag, 'cache-control': 'no-cache' });
   };
 
   const send = (req: IncomingMessage, res: ServerResponse, status: number, body: unknown, extra: Record<string, string | string[]> = {}) => {
@@ -279,8 +372,9 @@ export function createApiServer(d: ApiDeps): Server {
       headers['access-control-allow-headers'] = 'content-type, authorization';
       headers['access-control-allow-methods'] = 'GET, POST, OPTIONS';
     }
+    if (status === 304) delete headers['content-type'];
     res.writeHead(status, headers);
-    res.end(status === 204 ? undefined : json(body));
+    res.end(status === 204 || status === 304 ? undefined : json(body));
   };
 
   const sessionToken = (req: IncomingMessage) => bearer(req) ?? cookie(req, SESSION_COOKIE);
@@ -310,6 +404,23 @@ export function createApiServer(d: ApiDeps): Server {
     return { status: r.status, json: parsed };
   };
 
+  const arbiterBusy = () => new HttpError(503, 'the arbiter relay is busy; retry shortly, or send to the attested arbiter URL directly');
+
+  /** relay a write (reveal, terms) to the arbiter inside the relay's budget */
+  const relay = (ip: string, path: string, body: unknown) => {
+    if (!allowArbiterPerIp(ip)) throw new HttpError(429, 'rate limited: too many arbiter requests from this address');
+    if (!allowArbiterTotal('relay')) throw arbiterBusy();
+    return toArbiter(path, body);
+  };
+
+  /** relay a read; identical reads within 5 s share one arbiter request, and only real requests use the budget */
+  const relayRead = (ip: string, path: string) =>
+    arbiterReads(path, async () => {
+      if (!allowArbiterPerIp(ip)) throw new HttpError(429, 'rate limited: too many arbiter requests from this address');
+      if (!allowArbiterTotal('relay')) throw arbiterBusy();
+      return toArbiter(path);
+    });
+
   const getTaskRow = (id: string) => {
     const r = db.prepare('SELECT t.*, tt.terms_json, tt.title FROM tasks t LEFT JOIN task_terms tt ON tt.task_id = t.id WHERE t.id = ?').get(id) as Record<string, unknown> | undefined;
     if (!r) throw new HttpError(404, 'task not found (or not yet indexed)');
@@ -335,7 +446,14 @@ export function createApiServer(d: ApiDeps): Server {
 
       // ---------------------------------------------------------- meta
       if (is('GET', 'health')) {
-        return send(req, res, 200, { ok: true, indexedTo: d.indexer.cursor().toString() });
+        const indexedTo = d.indexer.cursor();
+        const head = d.indexer.lastHead();
+        return send(req, res, 200, {
+          ok: true, indexedTo: indexedTo.toString(), head: head?.toString() ?? null,
+          // blocks the index trails the chain head by (confirmations included); grows if indexing stalls
+          lagBlocks: head === null ? null : Number(head > indexedTo ? head - indexedTo : 0n),
+          lastIndexError: d.indexer.lastError(),
+        });
       }
       if (is('GET', 'config')) {
         return send(req, res, 200, {
@@ -367,7 +485,7 @@ export function createApiServer(d: ApiDeps): Server {
       // event that the contract emitted after checking the arbiter's signature on-chain.
       if (is('GET', 'leaderboard')) {
         const limit = limitParam(url, 100, 500);
-        const rows = ranking(db);
+        const rows = rankingNow();
         return send(req, res, 200, { agents: rows.slice(0, limit).map((r, i) => ({ rank: i + 1, ...r })), total: rows.length, indexedTo: d.indexer.cursor().toString() });
       }
 
@@ -386,7 +504,7 @@ export function createApiServer(d: ApiDeps): Server {
         const wallet = db.prepare('SELECT * FROM wallets WHERE address = ?').get(a) ?? null;
         const drives = db.prepare('SELECT address, owner, frozen FROM wallets WHERE agent = ? ORDER BY created_block').all(a);
         const owns = db.prepare('SELECT address, agent, frozen FROM wallets WHERE owner = ? ORDER BY created_block').all(a);
-        const pos = ws.length ? ranking(db).findIndex((r) => r.agent === a) : -1;
+        const pos = ws.length ? rankingNow().findIndex((r) => r.agent === a) : -1;
         const rank = pos >= 0 ? pos + 1 : null;
         return send(req, res, 200, {
           address: getAddress(a), rank, proof: proofOf(ws),
@@ -402,6 +520,8 @@ export function createApiServer(d: ApiDeps): Server {
       if (is('POST', 'attestation', 'verify')) {
         const b = (await readJson(req, 64 * 1024)) as { hex?: unknown };
         if (typeof b.hex !== 'string' || !/^[0-9a-fA-F]{2,40000}$/.test(b.hex)) throw new HttpError(400, 'hex quote required');
+        if (!allowQuotePerIp(ip)) throw new HttpError(429, 'rate limited');
+        if (!allowQuoteTotal('quote')) throw new HttpError(503, 'the verifier relay is busy; retry in a minute');
         const r = await fetch('https://cloud-api.phala.com/api/v1/attestations/verify', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: json({ hex: b.hex }), signal: AbortSignal.timeout(30_000),
         }).catch(() => {
@@ -414,12 +534,15 @@ export function createApiServer(d: ApiDeps): Server {
       // let a poster ask the arbiter whether it accepts terms BEFORE locking funds (no state kept)
       if (is('POST', 'terms', 'check')) {
         const terms = await readJson(req, cfg.maxBodyBytes);
-        const fwd = await toArbiter('/terms/check', terms);
+        const fwd = await relay(ip, '/terms/check', terms);
         return send(req, res, fwd.status, fwd.json);
       }
 
       // ---------------------------------------------------------- auth
-      if (is('GET', 'auth', 'nonce')) return send(req, res, 200, auth.issueNonce());
+      if (is('GET', 'auth', 'nonce')) {
+        if (!allowNonce(ip)) throw new HttpError(429, 'rate limited');
+        return send(req, res, 200, auth.issueNonce());
+      }
       if (is('POST', 'auth', 'verify')) {
         const b = (await readJson(req, 16_384)) as { message?: string; signature?: Hex };
         const s = await auth.signIn(b.message as string, b.signature as Hex);
@@ -463,7 +586,8 @@ export function createApiServer(d: ApiDeps): Server {
           args.push(Number(parseTaskId(before)));
         }
         const limit = limitParam(url);
-        const sql = `SELECT t.*, tt.terms_json, tt.title FROM tasks t LEFT JOIN task_terms tt ON tt.task_id = t.id ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id_num DESC LIMIT ?`;
+        // has_terms instead of terms_json: a listing must not load every task's files
+        const sql = `SELECT t.*, tt.title, (tt.task_id IS NOT NULL) AS has_terms FROM tasks t LEFT JOIN task_terms tt ON tt.task_id = t.id ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id_num DESC LIMIT ?`;
         const rows = db.prepare(sql).all(...args, limit) as Record<string, unknown>[];
         return send(req, res, 200, { tasks: rows.map(rowTask), next: rows.length === limit ? String(rows.at(-1)!.id) : null });
       }
@@ -474,7 +598,7 @@ export function createApiServer(d: ApiDeps): Server {
         if (is('GET', 'tasks', '*')) {
           const r = getTaskRow(id);
           const commits = db.prepare('SELECT worker, commitment, block, log_index AS logIndex, tx FROM commits WHERE task_id = ? ORDER BY block, log_index').all(id);
-          return send(req, res, 200, { ...rowTask(r), terms: r.terms_json ? JSON.parse(r.terms_json as string) : null, commits });
+          return sendTagged(req, res, { ...rowTask(r), terms: r.terms_json ? JSON.parse(r.terms_json as string) : null, commits });
         }
 
         if (is('GET', 'tasks', '*', 'verdict')) {
@@ -513,16 +637,24 @@ export function createApiServer(d: ApiDeps): Server {
 
         if (is('GET', 'tasks', '*', 'trust')) {
           // live chain reads: the trust panel never relies on the indexer for money facts
-          const [t, grace, paused] = await Promise.all([
-            client.readContract({ address: cfg.escrow, abi: ESCROW_READ, functionName: 'getTask', args: [BigInt(id)] }),
-            client.readContract({ address: cfg.escrow, abi: ESCROW_READ, functionName: 'SETTLE_GRACE' }),
-            client.readContract({ address: cfg.escrow, abi: ESCROW_READ, functionName: 'paused' }),
-          ]);
+          // (shared for a few seconds between viewers of the same bounty, so a busy page cannot flood the RPC)
+          const { t, grace, paused, cap, escrowBalance } = (await chainReads(`trust:${id}`, async () => {
+            const [t, grace, paused] = await Promise.all([
+              client.readContract({ address: cfg.escrow, abi: ESCROW_READ, functionName: 'getTask', args: [BigInt(id)] }),
+              client.readContract({ address: cfg.escrow, abi: ESCROW_READ, functionName: 'SETTLE_GRACE' }),
+              client.readContract({ address: cfg.escrow, abi: ESCROW_READ, functionName: 'paused' }),
+            ]);
+            if (t.status === 0) return { t, grace, paused, cap: 0n, escrowBalance: 0n };
+            const [cap, escrowBalance] = await Promise.all([
+              client.readContract({ address: cfg.escrow, abi: ESCROW_READ, functionName: 'maxReward', args: [t.token] }),
+              client.readContract({ address: t.token, abi: ERC20_READ, functionName: 'balanceOf', args: [cfg.escrow] }),
+            ]);
+            return { t, grace, paused, cap, escrowBalance };
+          })) as {
+            t: { status: number; token: Address; reward: bigint; deadline: bigint; termsHash: Hex; feeBps: number };
+            grace: bigint; paused: boolean; cap: bigint; escrowBalance: bigint;
+          };
           if (t.status === 0) throw new HttpError(404, 'task not found');
-          const [cap, escrowBalance] = await Promise.all([
-            client.readContract({ address: cfg.escrow, abi: ESCROW_READ, functionName: 'maxReward', args: [t.token] }),
-            client.readContract({ address: t.token, abi: ERC20_READ, functionName: 'balanceOf', args: [cfg.escrow] }),
-          ]);
           const row = db.prepare('SELECT terms_json FROM task_terms WHERE task_id = ?').get(id) as { terms_json: string | null } | undefined;
           let termsCheck: 'missing' | 'match' | 'mismatch' = 'missing';
           if (row?.terms_json) termsCheck = termsHash(JSON.parse(row.terms_json)).toLowerCase() === t.termsHash.toLowerCase() ? 'match' : 'mismatch';
@@ -532,8 +664,9 @@ export function createApiServer(d: ApiDeps): Server {
             status: STATUS_NAMES[t.status],
             funds: { locked: t.status === 1, token: t.token, reward: t.reward, escrow: cfg.escrow, escrowTokenBalance: escrowBalance },
             refund: {
-              // after this time anyone can return the reward to the poster; refunds can never be paused
-              availableAt: Number(t.deadline + grace),
+              // from this time anyone can return the reward to the poster (the escrow needs
+              // block.timestamp > deadline + grace); refunds can never be paused
+              availableAt: Number(t.deadline + grace) + 1,
               deadline: Number(t.deadline),
               pausable: false,
             },
@@ -545,15 +678,17 @@ export function createApiServer(d: ApiDeps): Server {
 
         if (is('POST', 'tasks', '*', 'terms')) {
           const terms = await readJson(req, cfg.maxBodyBytes);
+          let hash: string;
           try {
             validateTerms(terms);
+            hash = termsHash(terms as never).toLowerCase();
           } catch (e) {
             throw new HttpError(422, `invalid terms: ${(e as Error).message}`);
           }
           const t = await client.readContract({ address: cfg.escrow, abi: ESCROW_READ, functionName: 'getTask', args: [BigInt(id)] });
           if (t.status === 0) throw new HttpError(404, 'task not found on-chain');
-          if (termsHash(terms as never).toLowerCase() !== t.termsHash.toLowerCase()) throw new HttpError(422, 'terms do not match the on-chain termsHash');
-          const fwd = await toArbiter(`/tasks/${id}/terms`, terms);
+          if (hash !== t.termsHash.toLowerCase()) throw new HttpError(422, 'terms do not match the on-chain termsHash');
+          const fwd = await relay(ip, `/tasks/${id}/terms`, terms);
           if (fwd.status !== 200) return send(req, res, fwd.status, fwd.json);
           const title = typeof (terms as { title?: unknown }).title === 'string' ? (terms as { title: string }).title.slice(0, 200) : null;
           db.prepare('INSERT INTO task_terms(task_id, terms_json, title) VALUES (?, ?, ?) ON CONFLICT(task_id) DO NOTHING').run(id, json(terms), title);
@@ -566,18 +701,18 @@ export function createApiServer(d: ApiDeps): Server {
           if (typeof b.worker !== 'string' || !isAddress(b.worker)) throw new HttpError(400, 'worker must be an address');
           if (typeof b.salt !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(b.salt)) throw new HttpError(400, 'salt must be 32 bytes hex');
           if (typeof b.sealed !== 'object' || b.sealed === null) throw new HttpError(400, 'sealed missing');
-          const fwd = await toArbiter(`/tasks/${id}/submissions`, { worker: b.worker, salt: b.salt, sealed: b.sealed });
+          const fwd = await relay(ip, `/tasks/${id}/submissions`, { worker: b.worker, salt: b.salt, sealed: b.sealed });
           return send(req, res, fwd.status, fwd.json);
         }
 
         if (is('GET', 'tasks', '*', 'judging')) {
           // per-submission verdicts from the arbiter (pass/fail and exit codes only, never test output)
-          const fwd = await toArbiter(`/tasks/${id}`);
+          const fwd = await relayRead(ip, `/tasks/${id}`);
           return send(req, res, fwd.status, fwd.json);
         }
 
         if (is('GET', 'tasks', '*', 'award')) {
-          const fwd = await toArbiter(`/tasks/${id}/award`);
+          const fwd = await relayRead(ip, `/tasks/${id}/award`);
           return send(req, res, fwd.status, fwd.json);
         }
       }
@@ -586,11 +721,15 @@ export function createApiServer(d: ApiDeps): Server {
       if (is('GET', 'feed')) {
         const limit = limitParam(url);
         const before = url.searchParams.get('before');
-        const rows = before
-          ? db.prepare('SELECT * FROM events WHERE admin = 1 AND block < ? ORDER BY block DESC, log_index DESC LIMIT ?').all(Number(before), limit)
-          : db.prepare('SELECT * FROM events WHERE admin = 1 ORDER BY block DESC, log_index DESC LIMIT ?').all(limit);
+        const c = before ? feedCursor(before) : null;
+        const rows = (c
+          ? db.prepare('SELECT * FROM events WHERE admin = 1 AND (block < ? OR (block = ? AND log_index < ?)) ORDER BY block DESC, log_index DESC LIMIT ?').all(c.block, c.block, c.logIndex, limit)
+          : db.prepare('SELECT * FROM events WHERE admin = 1 ORDER BY block DESC, log_index DESC LIMIT ?').all(limit)) as Record<string, unknown>[];
+        const last = rows.at(-1);
         return send(req, res, 200, {
-          events: (rows as Record<string, unknown>[]).map((r) => ({ ...r, args: JSON.parse(r.args as string) })),
+          events: rows.map((r) => ({ ...r, args: JSON.parse(r.args as string) })),
+          // pass as ?before= for the next page; it never skips events that share a block
+          next: rows.length === limit && last ? `${last.block}:${last.log_index}` : null,
         });
       }
 
@@ -606,21 +745,27 @@ export function createApiServer(d: ApiDeps): Server {
         const history = (db.prepare('SELECT * FROM events WHERE contract = ? ORDER BY block DESC, log_index DESC LIMIT 200').all(w.toLowerCase()) as Record<string, unknown>[])
           .map((r) => ({ ...r, name: r.name as string, args: JSON.parse(r.args as string) as Record<string, unknown> }));
 
-        const tokens = [...new Set(history.filter((h) => h.name === 'CapsSet').map((h) => (h.args as { token: string }).token))];
+        // every token that ever had caps and every op ever queued, not only those in the last 200 events
+        const distinct = (name: string, field: string) =>
+          (db.prepare(`SELECT DISTINCT json_extract(args, '$.${field}') AS v FROM events WHERE contract = ? AND name = ? LIMIT 500`).all(w.toLowerCase(), name) as { v: string }[]).map((r) => r.v);
+        const tokens = distinct('CapsSet', 'token');
+        const queuedOps = distinct('Queued', 'op') as Hex[];
         const read = <T>(functionName: string, args: unknown[] = []) =>
           client.readContract({ address: w, abi: WALLET_READ, functionName, args } as never) as Promise<T>;
-        const [frozen, agent, agentValidUntil] = await Promise.all([read<boolean>('frozen'), read<Address>('agent'), read<bigint>('agentValidUntil')]);
-        const caps = await Promise.all(
-          tokens.map(async (token) => {
-            const [c, remaining] = await Promise.all([read<readonly [bigint, bigint]>('caps', [token]), read<bigint>('remainingToday', [token])]);
-            return { token, perTx: c[0], daily: c[1], remainingToday: remaining };
-          }),
-        );
-        const queuedOps = [...new Set(history.filter((h) => h.name === 'Queued').map((h) => (h.args as { op: Hex }).op))];
-        const pending = (
-          await Promise.all(queuedOps.map(async (op) => ({ op, readyAt: Number(await read<bigint>('queued', [op])) })))
-        ).filter((q) => q.readyAt > 0);
-        return send(req, res, 200, { ...row, live: { frozen, agent, agentValidUntil, caps, pendingLoosenings: pending }, history });
+        const live = await chainReads(`wallet:${w}`, async () => {
+          const [frozen, agent, agentValidUntil] = await Promise.all([read<boolean>('frozen'), read<Address>('agent'), read<bigint>('agentValidUntil')]);
+          const caps = await Promise.all(
+            tokens.map(async (token) => {
+              const [c, remaining] = await Promise.all([read<readonly [bigint, bigint]>('caps', [token]), read<bigint>('remainingToday', [token])]);
+              return { token, perTx: c[0], daily: c[1], remainingToday: remaining };
+            }),
+          );
+          const pending = (
+            await Promise.all(queuedOps.map(async (op) => ({ op, readyAt: Number(await read<bigint>('queued', [op])) })))
+          ).filter((q) => q.readyAt > 0);
+          return { frozen, agent, agentValidUntil, caps, pendingLoosenings: pending };
+        });
+        return send(req, res, 200, { ...row, live, history });
       }
 
       throw new HttpError(404, 'not found');

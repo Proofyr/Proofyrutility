@@ -19,11 +19,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div className="toasts" role="status" aria-live="polite">
+      <div className="toasts" aria-live="polite">
         <AnimatePresence>
           {items.map((t) => (
             <motion.div
               key={t.id}
+              // failures interrupt a screen reader; other notices wait their turn
+              role={t.kind === 'bad' ? 'alert' : 'status'}
               className={`toast ${t.kind}`}
               initial={{ opacity: 0, y: 16, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}

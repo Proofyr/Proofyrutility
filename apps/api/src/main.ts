@@ -25,12 +25,22 @@ server.headersTimeout = 20_000;
 server.listen(cfg.port, cfg.host, () => console.log(`[api] listening on ${cfg.host}:${cfg.port}, chain ${cfg.chainId}`));
 
 let stopping = false;
+const registryEvents = () => (db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'registry'").get() as { n: number }).n;
+let checkNow: (() => void) | null = null;
+
 async function indexLoop() {
+  let seen = registryEvents();
   while (!stopping) {
     try {
       await indexer.sync();
     } catch (e) {
       console.error('[api] indexer error', (e as Error).message);
+    }
+    // an arbiter was proposed or revoked: re-check now instead of at the next scheduled check
+    const n = registryEvents();
+    if (n !== seen) {
+      seen = n;
+      checkNow?.();
     }
     await new Promise((r) => setTimeout(r, cfg.pollIntervalMs));
   }
@@ -38,8 +48,15 @@ async function indexLoop() {
 async function monitorLoop() {
   while (!stopping) {
     const s = await monitor.refresh();
-    if (!s.ok) console.warn('[api] arbiter NOT verified:', s.error);
-    await new Promise((r) => setTimeout(r, 10 * 60_000));
+    if (!s.ok) console.warn('[api] arbiter NOT verified:', s.error, monitor.lastFailure ?? '');
+    await new Promise<void>((r) => {
+      const t = setTimeout(r, 10 * 60_000);
+      checkNow = () => {
+        clearTimeout(t);
+        r();
+      };
+    });
+    checkNow = null;
   }
 }
 void indexLoop();

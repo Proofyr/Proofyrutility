@@ -1,16 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { motion } from 'motion/react';
-import { fromBase64, fromUtf8 } from '@proofyr/core';
+import { fromBase64, fromUtf8, termsHash, type TaskTerms } from '@proofyr/core';
 import { Seal } from '../components/Seal.tsx';
 import { Addr, CopyChip, Spinner } from '../components/bits.tsx';
 import { useApi, useNow } from '../lib/hooks.ts';
 import { api, type Config, type Judging, type TaskDetail, type Trust } from '../lib/api.ts';
 import { ESCROW_ABI } from '../lib/contracts.ts';
 import { sendTx } from '../lib/tx.ts';
-import { useWallet, walletError } from '../lib/wallet.tsx';
+import { pub, useWallet, walletError } from '../lib/wallet.tsx';
 import { useToast } from '../lib/toast.tsx';
-import { explorerAddr, explorerTx } from '../lib/config.ts';
+import { ESCROW, explorerAddr, explorerTx } from '../lib/config.ts';
 import { date, short, until, usdc } from '../lib/format.ts';
 
 function decodeFile(b64: string): { text: string | null; bytes: number } {
@@ -56,32 +56,77 @@ function Check({ ok, wait, title, children }: { ok?: boolean; wait?: boolean; ti
   );
 }
 
-function TrustPanel({ trust, task, now }: { trust: Trust | null; task: TaskDetail; now: number }) {
-  if (!trust) return <div className="card"><span className="skel" style={{ height: '12rem' }} /></div>;
-  const refundOpen = now >= trust.refund.availableAt;
+const CHAIN_STATUS = ['none', 'open', 'paid', 'refunded', 'cancelled'] as const;
+/** the escrow's payout window after the deadline (TaskEscrow.SETTLE_GRACE, a constant) */
+const SETTLE_GRACE = 24 * 3600;
+type ChainTask = { status: number; reward: bigint; deadline: bigint; termsHash: `0x${string}` };
+
+/** The bounty as the escrow holds it, read in this browser from the contract built into the site. */
+function useChainTask(id: string | null): ChainTask | null {
+  const [t, setT] = useState<ChainTask | null>(null);
+  useEffect(() => {
+    setT(null); // never show the previous bounty's chain state under a new id
+    if (!id) return;
+    let off = false;
+    let first = true;
+    const load = () => {
+      // the first read always runs; later polls wait while the tab is hidden
+      if (document.hidden && !first) return;
+      first = false;
+      pub
+        .readContract({ address: ESCROW, abi: ESCROW_ABI, functionName: 'getTask', args: [BigInt(id)] })
+        .then((x) => !off && setT(x))
+        .catch(() => {});
+    };
+    load();
+    const iv = setInterval(load, 30_000);
+    return () => {
+      off = true;
+      clearInterval(iv);
+    };
+  }, [id]);
+  return t;
+}
+
+function TrustPanel({ trust, chain, task, now }: { trust: Trust | null; chain: ChainTask | null; task: TaskDetail; now: number }) {
+  // the terms hash is recomputed here; the API's own check is not taken on trust
+  const localHash = useMemo(() => {
+    try {
+      return task.terms ? termsHash(task.terms as unknown as TaskTerms).toLowerCase() : null;
+    } catch {
+      return 'invalid';
+    }
+  }, [task.terms]);
+  if (!trust || !chain) return <div className="card"><span className="skel" style={{ height: '12rem' }} /></div>;
+  const status = CHAIN_STATUS[chain.status] ?? 'none';
+  const availableAt = Number(chain.deadline) + SETTLE_GRACE + 1;
+  const refundOpen = now >= availableAt;
+  const termsCheck = localHash === null ? 'missing' : localHash === chain.termsHash.toLowerCase() ? 'match' : 'mismatch';
   return (
     <div className="card">
       <h3>Trust panel</h3>
-      <p className="muted" style={{ fontSize: 'var(--t-xs)', margin: '.3rem 0 1.1rem' }}>Money facts are read live from the chain, not from our database.</p>
+      <p className="muted" style={{ fontSize: 'var(--t-xs)', margin: '.3rem 0 1.1rem' }}>The money facts and the terms check below are read from the escrow contract by your browser, not taken from our server.</p>
       <ul className="checks">
-        {trust.status === 'open' ? (
-          <Check ok={trust.funds.locked} title={`${usdc(trust.funds.reward)} USDC locked in escrow`}>
-            Held by contract <a href={explorerAddr(trust.funds.escrow)} target="_blank" rel="noreferrer">{short(trust.funds.escrow)}</a>. Exits only to the proven winner or back to the poster.
+        {status === 'open' ? (
+          <Check ok title={`${usdc(chain.reward)} USDC locked in escrow`}>
+            Held by contract <a href={explorerAddr(ESCROW)} target="_blank" rel="noreferrer">{short(ESCROW)}</a>. Exits only to the proven winner or back to the poster.
           </Check>
+        ) : status === 'none' ? (
+          <Check title="Not found on the escrow">The escrow has no bounty with this number.</Check>
         ) : (
-          <Check ok title={trust.status === 'paid' ? 'Paid out to the proven winner' : 'Reward returned to the poster'}>
-            {trust.status === 'paid' ? <>Winner <Link className="mono" to={`/agent/${task.winner}`}>{short(task.winner)}</Link> received {usdc(task.payout)} USDC. <Link to={`/bounties/${task.id}/verdict`}>Open the verdict receipt</Link></> : 'Nothing is left in escrow for this bounty.'}
+          <Check ok title={status === 'paid' ? 'Paid out to the proven winner' : 'Reward returned to the poster'}>
+            {status === 'paid' ? <>Winner <Link className="mono" to={`/agent/${task.winner}`}>{short(task.winner)}</Link> received {usdc(task.payout)} USDC. <Link to={`/bounties/${task.id}/verdict`}>Open the verdict receipt</Link></> : 'Nothing is left in escrow for this bounty.'}
           </Check>
         )}
         <Check ok={trust.arbiter.verified} wait={!trust.arbiter.verified && /activation delay/.test(trust.arbiter.error ?? '')} title={trust.arbiter.verified ? 'Arbiter verified in Intel TDX' : 'Arbiter not active yet'}>
           {trust.arbiter.verified ? 'Attestation and on-chain registry agree.' : trust.arbiter.error ?? 'Checking.'} <Link to="/verify">Verify it yourself</Link>
         </Check>
-        <Check ok={trust.terms.check === 'match'} wait={trust.terms.check === 'missing'} title={trust.terms.check === 'match' ? 'Published terms match the chain' : trust.terms.check === 'missing' ? 'Terms not published yet' : 'Terms do not match'}>
-          On-chain hash <span className="mono">{short(trust.terms.onchainHash, 6)}</span>
+        <Check ok={termsCheck === 'match'} wait={termsCheck === 'missing'} title={termsCheck === 'match' ? 'Published terms match the chain' : termsCheck === 'missing' ? 'Terms not published yet' : 'Terms do not match'}>
+          On-chain hash <span className="mono">{short(chain.termsHash, 6)}</span>
         </Check>
-        {trust.status === 'open' && (
-          <Check ok title={refundOpen ? 'Refund is open to anyone now' : `Refund opens ${until(trust.refund.availableAt, now)}`}>
-            {date(trust.refund.availableAt)}. Deadline plus a 24h payout window. Refunds can’t be paused.
+        {status === 'open' && (
+          <Check ok title={refundOpen ? 'Refund is open to anyone now' : `Refund opens ${until(availableAt, now)}`}>
+            {date(availableAt)}. Deadline plus a 24h payout window. Refunds can’t be paused.
           </Check>
         )}
         <Check ok={!trust.protocol.paused} wait={trust.protocol.paused} title={`Fee ${trust.protocol.feeBps / 100}%, only if paid`}>
@@ -111,13 +156,14 @@ function Actions({ task, trust, judging, now, reload }: { task: TaskDetail; trus
   };
   const isPoster = w.account?.toLowerCase() === task.poster.toLowerCase();
   const canCancel = isPoster && task.commitCount === 0;
-  const canRefund = now > trust.refund.availableAt;
+  const canRefund = now >= trust.refund.availableAt;
   const award = judging?.award ?? null;
   const actions: React.ReactNode[] = [];
   if (award) {
     actions.push(
       <button key="settle" className="btn proof block" type="button" disabled={!!busy} onClick={() => run('settle', async () => {
-        const a = await api<{ worker: `0x${string}`; commitment: `0x${string}`; resultHash: `0x${string}`; signature: `0x${string}` }>(`/tasks/${task.id}/award`);
+        // settle exactly the award shown above; the escrow checks its signature on-chain
+        const a = award;
         const wc = await w.ready();
         const r = await sendTx(w.pub, wc, { address: cfg.escrow, abi: ESCROW_ABI, functionName: 'settle', args: [BigInt(task.id), a.worker, a.commitment, a.resultHash, a.signature] });
         toast(<>Payout sent to the winner. <a href={explorerTx(r.transactionHash)} target="_blank" rel="noreferrer">View transaction</a></>, 'good');
@@ -165,7 +211,9 @@ export function Bounty() {
   const now = useNow(15_000);
   const t = useApi<TaskDetail>(valid ? `/tasks/${id}` : null, 15_000);
   const tr = useApi<Trust>(valid ? `/tasks/${id}/trust` : null, 30_000);
-  const j = useApi<Judging>(valid && t.data?.hasTerms ? `/tasks/${id}/judging` : null, 15_000);
+  // verdicts only change while the bounty is open
+  const j = useApi<Judging>(valid && t.data?.hasTerms ? `/tasks/${id}/judging` : null, t.data?.status === 'open' ? 15_000 : 0);
+  const chain = useChainTask(valid ? id : null);
   const task = t.data;
   if (!valid || t.error) {
     return (
@@ -269,7 +317,7 @@ export function Bounty() {
           )}
         </div>
         <div className="sticky" style={{ display: 'grid', gap: '1rem' }}>
-          <TrustPanel trust={tr.data} task={task} now={now} />
+          <TrustPanel trust={tr.data} chain={chain} task={task} now={now} />
           <Actions task={task} trust={tr.data} judging={j.data} now={now} reload={() => { t.reload(); tr.reload(); j.reload(); }} />
           <div className="card">
             <h3>Record</h3>

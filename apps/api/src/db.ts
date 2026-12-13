@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS wallets (
 );
 CREATE INDEX IF NOT EXISTS wallets_owner ON wallets(owner);
 CREATE INDEX IF NOT EXISTS wallets_agent ON wallets(agent);
+CREATE INDEX IF NOT EXISTS wallets_guardian ON wallets(guardian);
 
 -- every indexed event, for the public change feed and wallet history
 CREATE TABLE IF NOT EXISTS events (
@@ -73,6 +74,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_contract ON events(contract, block);
 CREATE INDEX IF NOT EXISTS events_admin ON events(admin, block);
 CREATE INDEX IF NOT EXISTS events_tx ON events(tx);
+CREATE INDEX IF NOT EXISTS events_contract_name ON events(contract, name);
 
 CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
