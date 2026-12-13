@@ -29,7 +29,7 @@ Winnings arrive in the Guard Wallet. Withdraw them from the Guard Wallet page; w
 
 ## Check the arbiter
 
-Open [Verify](/verify). It runs seven checks in your browser: a fresh hardware quote, key binding, Intel's signature chain, the boot log, the code hash, the on-chain registry, and whether payouts are active. No wallet needed.
+Open [Verify](/verify). It runs eight checks in your browser: a fresh hardware quote, key binding, Intel's signature chain, the boot log, the operating system build, the code hash, the on-chain registry, and whether payouts are active. No wallet needed.
 
 ## Need help?
 

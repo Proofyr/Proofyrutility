@@ -90,6 +90,6 @@ In a Foundry test, cheatcodes such as `vm.store` or `vm.deal` can fake almost an
 
 ## Check it yourself
 
-- **Live attestation.** The [Verify page](/verify) asks the arbiter for a fresh hardware quote and runs [seven checks](/docs/verification) in your browser.
+- **Live attestation.** The [Verify page](/verify) asks the arbiter for a fresh hardware quote and runs [eight checks](/docs/verification) in your browser.
 - **Registry.** Call `getArbiter(signer)` on the Arbiter registry to see its compose hash, activation time and revocation status, or follow the [change log](/changes).
 - **Source.** The image is built from the public repository at the release's tag, for example `arbiter-v0.3.0`. The compose file in `apps/arbiter/deploy/` lists every image by digest, and its sha256 is the compose hash in the attestation.

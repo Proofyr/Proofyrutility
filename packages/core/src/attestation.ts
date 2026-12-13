@@ -36,6 +36,47 @@ export function quoteRtmr3(quote: Uint8Array): Uint8Array {
   return quote.subarray(48 + 472, 48 + 520);
 }
 
+/** The boot measurements of a TDX quote v4: firmware (MRTD), and RTMR0-2 (firmware config, kernel, initrd and command line). */
+export interface TdxMeasurements {
+  mrtd: Hex;
+  rtmr0: Hex;
+  rtmr1: Hex;
+  rtmr2: Hex;
+}
+
+export function quoteMeasurements(quote: Uint8Array): TdxMeasurements {
+  if (quote.length < 48 + 584) throw new Error('quote too short');
+  const at = (o: number) => bytesToHex(quote.subarray(48 + o, 48 + o + 48));
+  return { mrtd: at(136), rtmr0: at(328), rtmr1: at(376), rtmr2: at(424) };
+}
+
+/**
+ * A TEE platform an arbiter may run on: one dstack OS image on one CVM configuration. MRTD and
+ * RTMR0-2 cover everything that runs before the app (firmware, kernel, initrd, command line), so
+ * pinning them means a modified OS, even one that emits a correct-looking event log, is refused.
+ */
+export interface TdxPlatform extends TdxMeasurements {
+  name: string;
+  /** the os-image-hash event the dstack OS records in RTMR3 */
+  osImageHash: Hex;
+}
+
+/**
+ * Platforms Proofyr's arbiters run on. Read from the quotes of arbiter 0.2.0 (Phala gateway prod5)
+ * and 0.3.0 (prod9), which matched exactly: the values follow the OS image and CVM size, not the host.
+ * A new OS image or CVM size is added here with the arbiter release that uses it.
+ */
+export const KNOWN_TDX_PLATFORMS: readonly TdxPlatform[] = [
+  {
+    name: 'dstack OS e6cd2f2d (Phala Cloud, Intel TDX)',
+    osImageHash: '0xe6cd2f2dad00b90830f6e4b647d98056e580590adbf70b3449830c6e69de7ca5',
+    mrtd: '0x2a674327c50218dba880066b349b8d559d749ed68dce33fd651c184a877d084b07a9e583767a7ad5da13ed91deec2b70',
+    rtmr0: '0x68102e7b524af310f7b7d426ce75481e36c40f5d513a9009c046e9d37e31551f0134d954b496a3357fd61d03f07ffe96',
+    rtmr1: '0x21d36d7a206505748362d8d6621add7d1ffd286f9f0621a9186f78f4cf83d7534453349f8ba88e4855e43c083628c33a',
+    rtmr2: '0xd234c5ee806a40c0290470f72eba805ef56d002a03b671b663370d9567a4fde7e0e9b16860a12bf4c5bbafa75f5a85a6',
+  },
+];
+
 /** dstack runtime event type, hashed little-endian into each event digest */
 const DSTACK_RUNTIME_EVENT = 0x08000001;
 
@@ -131,6 +172,9 @@ export interface ArbiterIdentity {
   appId: Hex;
   instanceId: Hex;
   osImageHash: Hex;
+  /** the boot measurements, and the known platform they matched (null when the check was turned off) */
+  measurements: TdxMeasurements;
+  platform: string | null;
   /** the attested app-compose document (its sha256 is composeHash); holds the literal arbiter settings */
   appCompose: string;
 }
@@ -139,6 +183,11 @@ export interface VerifyOptions {
   verifyQuote?: QuoteVerifier;
   /** if set, the arbiter must run exactly this compose hash */
   expectedComposeHash?: Hex;
+  /**
+   * The TEE platforms (OS image and boot measurements) the arbiter may run on. Default:
+   * KNOWN_TDX_PLATFORMS. `false` skips the check, for local development only.
+   */
+  platforms?: readonly TdxPlatform[] | false;
   fetchImpl?: typeof fetch;
 }
 
@@ -186,8 +235,21 @@ export async function verifyArbiter(baseUrl: string, opts: VerifyOptions = {}): 
   const osEv = att.runtimeEvents.filter((e) => e.event === 'os-image-hash');
   const osImageHash = osEv.length === 1 ? bytesToHex(eventPayloadBytes(osEv[0]!.payload)) : ('0x' as Hex);
 
+  // the OS under the app: firmware, kernel, initrd and command line must be a known build
+  const measurements = quoteMeasurements(att.quote);
+  let platform: string | null = null;
+  const platforms = opts.platforms ?? KNOWN_TDX_PLATFORMS;
+  if (platforms !== false) {
+    const same = (a: Hex, b: Hex) => a.toLowerCase() === b.toLowerCase();
+    const hit = platforms.find((p) =>
+      same(p.mrtd, measurements.mrtd) && same(p.rtmr0, measurements.rtmr0) && same(p.rtmr1, measurements.rtmr1) && same(p.rtmr2, measurements.rtmr2));
+    if (!hit) throw new Error('arbiter runs on an unknown TEE platform (MRTD/RTMR0-2 match no known OS image)');
+    if (osEv.length !== 1 || !same(osImageHash, hit.osImageHash)) throw new Error('arbiter OS image hash differs from its platform');
+    platform = hit.name;
+  }
+
   return {
     signer: body.signer, sealPublicKey: body.sealPublicKey, composeHash: computed,
-    appId: measured('app-id'), instanceId: measured('instance-id'), osImageHash, appCompose: body.appCompose,
+    appId: measured('app-id'), instanceId: measured('instance-id'), osImageHash, measurements, platform, appCompose: body.appCompose,
   };
 }

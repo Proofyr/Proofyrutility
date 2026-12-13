@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { bytesToHex, getAddress, hexToBytes, type Address, type Hex } from 'viem';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  arbiterReportData, arbiterSettingsFromCompose, decodeAttestation, equalBytes, eventPayloadBytes, quoteReportData, quoteRtmr3, randomBytes, replayRtmr3, toHex, utf8,
+  KNOWN_TDX_PLATFORMS, arbiterReportData, arbiterSettingsFromCompose, decodeAttestation, equalBytes, eventPayloadBytes, quoteMeasurements, quoteReportData, quoteRtmr3, randomBytes, replayRtmr3, toHex, utf8,
 } from '@proofyr/core';
 import { REGISTRY_ABI } from '@proofyr/sdk/arbiter';
 import { CopyChip, Spinner } from '../components/bits.tsx';
@@ -29,6 +29,7 @@ const STEPS: Omit<Step, 'state'>[] = [
   { title: 'Keys are bound to this quote', why: 'The quote must commit to the arbiter\'s signing address, its encryption key and your nonce. That proves those keys live inside this enclave, right now.' },
   { title: 'Genuine Intel TDX hardware', why: 'The quote\'s signature chain must lead to Intel. Browsers cannot call Intel\'s verifier directly, so this one step is relayed through our API to Phala\'s public verifier.' },
   { title: 'Boot log replays exactly', why: 'Every event measured at boot is replayed into RTMR3 and must equal the register inside the quote. Nothing can be added, removed or reordered.' },
+  { title: 'A known operating system', why: 'The boot log is written by the OS inside the enclave. The quote also measures the firmware, kernel and initrd (MRTD, RTMR0-2), and they must match a known build of the dstack OS, so a modified OS cannot pass.' },
   { title: 'Running the published code', why: 'The hash of the app definition must equal the one measured at boot. It pins the arbiter image by digest, the chain and the escrow it serves.' },
   { title: 'Registered on-chain, same code', why: 'The registry contract must list this signer with the same code hash, not revoked. Only registered arbiters can release money.' },
   { title: 'Active for payouts', why: 'A new arbiter waits 48 hours in public before its signatures pay anyone. The delay is in the contract; nobody can shorten it.' },
@@ -131,6 +132,16 @@ export function Verify() {
       const rtmr3 = quoteRtmr3(att.quote);
       if (!equalBytes(replayRtmr3(att.runtimeEvents), rtmr3)) throw new Error('the event log does not replay to the quote RTMR3');
       end('ok', <>{att.runtimeEvents.length} events replay to RTMR3 <Hx v={bytesToHex(rtmr3)} />.</>);
+      await pause();
+
+      begin();
+      const m = quoteMeasurements(att.quote);
+      const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+      const platform = KNOWN_TDX_PLATFORMS.find((p) => same(p.mrtd, m.mrtd) && same(p.rtmr0, m.rtmr0) && same(p.rtmr1, m.rtmr1) && same(p.rtmr2, m.rtmr2));
+      if (!platform) throw new Error('the firmware, kernel or initrd (MRTD/RTMR0-2) match no known dstack OS build');
+      const osEv = att.runtimeEvents.filter((e) => e.event === 'os-image-hash');
+      if (osEv.length !== 1 || !same(bytesToHex(eventPayloadBytes(osEv[0]!.payload)), platform.osImageHash)) throw new Error('the OS image hash differs from the measured build');
+      end('ok', <>{platform.name}: MRTD <Hx v={m.mrtd} />, kernel RTMR1 <Hx v={m.rtmr1} /> match.</>);
       await pause();
 
       begin();

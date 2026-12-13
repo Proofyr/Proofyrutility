@@ -13,7 +13,7 @@ The arbiter derives its two keys inside the enclave:
 
 Neither key exists outside the enclave.
 
-## The seven checks
+## The eight checks
 
 ### 1. A fresh proof
 
@@ -44,7 +44,17 @@ for each event: mr = sha384(mr || sha384(type || ":" || name || ":" || payload))
 
 and requires the result to equal the RTMR3 inside the quote. Every event is therefore proven, not just listed.
 
-### 5. The published code is running
+### 5. A known operating system
+
+The event log is written by the operating system inside the enclave, so it is only as honest as that system. The quote also measures everything that runs before it: the firmware (MRTD), its configuration (RTMR0), the kernel (RTMR1) and the initrd and command line (RTMR2). These four values must match a known build of the dstack OS, and the `os-image-hash` event must name that same build.
+
+| Platform | OS image hash |
+|---|---|
+| dstack OS on Phala Cloud, Intel TDX | `0xe6cd2f2dad00b90830f6e4b647d98056e580590adbf70b3449830c6e69de7ca5` |
+
+The full values are in `KNOWN_TDX_PLATFORMS` in [`packages/core`](https://github.com/Proofyr/Proofyrutility/blob/main/packages/core/src/attestation.ts). Arbiters 0.2.0 and 0.3.0 run on different Phala hosts and report exactly these values: they follow the OS image and the CVM size, not the machine. A new OS image is added with the arbiter release that uses it.
+
+### 6. The published code is running
 
 The arbiter serves its **app compose**: the exact container definition it booted with. Its sha256 must equal the `compose-hash` measured at boot (before `boot-mr-done`, so a running app cannot fake a later event). The compose pins:
 
@@ -55,11 +65,11 @@ The arbiter serves its **app compose**: the exact container definition it booted
 
 These values are read from the attested text, not from configuration that could be changed at runtime.
 
-### 6. Registered on-chain with the same code
+### 7. Registered on-chain with the same code
 
 `ArbiterRegistry.getArbiter(signer)` must exist, must not be revoked, and its `composeHash` must equal the one just verified. A different build of the arbiter would need a new registration and another 48 hours.
 
-### 7. Active for payouts
+### 8. Active for payouts
 
 `ArbiterRegistry.isActive(signer)` must be true for its awards to pay. Until then, bounties can be posted and solutions judged, and payouts wait for activation. Posting checks that the arbiter activates before your payout window closes.
 
