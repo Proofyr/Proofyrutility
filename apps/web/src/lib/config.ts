@@ -12,6 +12,12 @@ export const X_URL = 'https://x.com/Proofyr';
 export const USDC: Address = '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65';
 /** the $PROOF token (launched 13 Dec 2026 through Montra) */
 export const PROOF_TOKEN: Address = '0x483ABb9cf2aD4fE4FF166cB682F7AD3Fe537F654';
+/** The $PROOF economy contracts (deployments/elysium-99901-economy.json), all owned by the admin Safe. */
+export const ECONOMY = {
+  feeRouter: '0x57E9065c990a6dE3cefDf438BC8c866E8c04E04E',
+  buybackBurner: '0xBCdc6fCE4225C6B6a5CE5e0F91cA713161CA0e75',
+  freeTaskPool: '0xb4dd24A2BBf0E2d946820E8bFd42Fee4Ce5918d7',
+} as const satisfies Record<string, Address>;
 /**
  * The deployed contracts, built into the site. The API's /config must name exactly these (see api.ts),
  * so a compromised or misconfigured API cannot point a wallet at other contracts.

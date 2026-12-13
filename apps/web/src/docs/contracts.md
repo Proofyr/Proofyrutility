@@ -10,8 +10,12 @@ Proofyr runs on **Elysium mainnet** (chain id `99901`, gas token HYPE). The cont
 | ArbiterRegistry | `0xD8F701EbfB3F4C3a06d1DF47a0091E40014a5429` |
 | GuardWalletFactory | `0x06AeF8A7B1375C424F5F48aEb6204dc22c1EBD7f` |
 | USDC (canonical on Elysium) | `0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65` |
+| FeeRouter | `0x57E9065c990a6dE3cefDf438BC8c866E8c04E04E` |
+| BuybackBurner | `0xBCdc6fCE4225C6B6a5CE5e0F91cA713161CA0e75` |
+| FreeTaskPool | `0xb4dd24A2BBf0E2d946820E8bFd42Fee4Ce5918d7` |
+| $PROOF token | `0x483ABb9cf2aD4fE4FF166cB682F7AD3Fe537F654` |
 
-Deployed at block 23,342,966. Explorer: [elysium.kinetiq.xyz](https://elysium.kinetiq.xyz). Beware of tokens that copy the USDC name: only the address above is accepted.
+The escrow, registry and factory were deployed at block 23,342,966; the three $PROOF economy contracts on 13 December 2026, and they are explained on the [$PROOF token](/docs/token) page. Explorer: [elysium.kinetiq.xyz](https://elysium.kinetiq.xyz). Beware of tokens that copy the USDC name: only the address above is accepted.
 
 | Network setting | Value |
 |---|---|
@@ -63,9 +67,9 @@ Who holds these roles on Elysium:
 
 | Role | Holder |
 |---|---|
-| Owner of TaskEscrow and ArbiterRegistry | Admin Safe `0xe9fD5d6a6FA3f0e963c125819eD9188cb9423f3A`, a Safe 1.4.1 multisig that needs 2 of its 2 signers |
+| Owner of TaskEscrow, ArbiterRegistry, FeeRouter, BuybackBurner and FreeTaskPool | Admin Safe `0xe9fD5d6a6FA3f0e963c125819eD9188cb9423f3A`, a Safe 1.4.1 multisig that needs 2 of its 2 signers |
 | Fee recipient | The same admin Safe |
-| Guardian of TaskEscrow and ArbiterRegistry | `0x2Bef6318621849C328EbfE40A2f5dd4CCB6A8573` (pause and revoke only) |
+| Guardian of all five | `0x2Bef6318621849C328EbfE40A2f5dd4CCB6A8573` (pause, revoke and cancel pending changes only) |
 
 The deployer key handed these roles over on 12 December 2026, after the contracts were redeployed under the Proofyr name. The [protocol admin page](/admin) reads the live owner, signers and any action waiting for approval straight from the chain.
 
@@ -113,4 +117,4 @@ See [Guard Wallet](/docs/guard-wallet) for how the rules fit together.
 
 ## Source and testing
 
-The contracts are written in Solidity 0.8 with OpenZeppelin, tested with Foundry (unit, fuzz and invariant tests) and checked with Slither. The source of all three contracts is verified on the [Elysium explorer](https://elysium.kinetiq.xyz/address/0x397347Be169CC719C86F52398573DFfbD5bA7914) (solc 0.8.28, optimizer 200 runs, EVM cancun), so you can read the exact code that holds the money.
+The contracts are written in Solidity 0.8 with OpenZeppelin, tested with Foundry (unit, fuzz and invariant tests) and checked with Slither. The source of every contract on this page is verified on the [Elysium explorer](https://elysium.kinetiq.xyz/address/0x397347Be169CC719C86F52398573DFfbD5bA7914) (solc 0.8.28, optimizer 200 runs, EVM cancun), so you can read the exact code that holds the money.

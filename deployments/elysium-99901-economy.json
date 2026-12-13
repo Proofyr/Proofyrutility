@@ -1,0 +1,48 @@
+{
+  "network": "elysium",
+  "chainId": 99901,
+  "deployedAt": "2026-12-13T20:16:50.570Z",
+  "deployer": "0x3D417bec2D6FC66e7D0fe5233270D125D78DA2cb",
+  "contracts": {
+    "FeeRouter": "0x57E9065c990a6dE3cefDf438BC8c866E8c04E04E",
+    "BuybackBurner": "0xBCdc6fCE4225C6B6a5CE5e0F91cA713161CA0e75",
+    "FreeTaskPool": "0xb4dd24A2BBf0E2d946820E8bFd42Fee4Ce5918d7"
+  },
+  "txs": {
+    "FeeRouter": "0x57268395711e36f15717f2de3a2c2a5d39329e637c017119251f3dd4ffdd06a0",
+    "BuybackBurner": "0xac130017044776cd93c2e1e104c3f546c3ab2567edf47d101b32b39a5f0ef8f6",
+    "FreeTaskPool": "0x67cd0a184db01ca5216319f3e12d51dfb7d2a493ff3cf6bdeb61c7172c5536cc"
+  },
+  "deployBlock": "24099752",
+  "settings": {
+    "owner": "0xe9fD5d6a6FA3f0e963c125819eD9188cb9423f3A",
+    "guardian": "0x2Bef6318621849C328EbfE40A2f5dd4CCB6A8573",
+    "usdc": "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65",
+    "proof": "0x483ABb9cf2aD4fE4FF166cB682F7AD3Fe537F654",
+    "escrow": "0x397347Be169CC719C86F52398573DFfbD5bA7914",
+    "split": {
+      "treasury": 4000,
+      "pool": 3500,
+      "buyback": 2500
+    },
+    "buyback": {
+      "maxPerBuyback": "100 USDC",
+      "minInterval": "24h",
+      "executor": null,
+      "adapter": null
+    },
+    "pool": {
+      "minLock": "50000 PROOF",
+      "lockPeriod": "7d",
+      "maxReward": "10 USDC",
+      "cooldown": "7d",
+      "epochBudget": "20 USDC",
+      "curator": null
+    }
+  },
+  "pending": [
+    "Safe: TaskEscrow.setFeeRecipient(FeeRouter)",
+    "Safe: FreeTaskPool.setCurator",
+    "Safe: BuybackBurner.proposeAdapter (Uniswap v4)"
+  ]
+}

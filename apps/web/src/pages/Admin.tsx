@@ -8,7 +8,7 @@ import { createPublicClient, encodeFunctionData, getAddress, http, parseAbi, zer
 import { Addr, CopyChip, Spinner } from '../components/bits.tsx';
 import { Words } from '../components/fx.tsx';
 import type { Config } from '../lib/api.ts';
-import { RPC_URL, elysium, explorerAddr, explorerTx } from '../lib/config.ts';
+import { ECONOMY, RPC_URL, elysium, explorerAddr, explorerTx } from '../lib/config.ts';
 import { useApi } from '../lib/hooks.ts';
 import { useToast } from '../lib/toast.tsx';
 import { SAFE_ABI, approvedSignatures, safeTx } from '../lib/safe.ts';
@@ -31,6 +31,7 @@ const OWNABLE_ABI = parseAbi([
   'function acceptOwnership()',
   'function guardian() view returns (address)',
   'function feeRecipient() view returns (address)',
+  'function setFeeRecipient(address recipient)',
 ]);
 const REGISTRY_ABI = parseAbi([
   'function proposeArbiter(address signer, bytes32 composeHash, string attestationURI)',
@@ -96,6 +97,19 @@ function actionsFor(cfg: Config): Action[] {
       done: async () => (await pub.readContract({ address: cfg.registry, abi: REGISTRY_ABI, functionName: 'getArbiter', args: [p.signer] })).activatesAt !== 0n,
       waiting: 'The Safe does not own the Arbiter registry.',
     })),
+    {
+      id: 'fee-router',
+      title: 'Send protocol fees to the FeeRouter',
+      body: `Points the Escrow's fee recipient at the FeeRouter ${ECONOMY.feeRouter}. From then on every fee is split by contract: 40% to this Safe as treasury, 35% to the FreeTaskPool, 25% to the BuybackBurner. Anyone can trigger the payout; the split changes only through a 48-hour timelock.`,
+      calls: [{
+        to: cfg.escrow,
+        label: `Escrow: setFeeRecipient(${ECONOMY.feeRouter.slice(0, 8)}…)`,
+        data: encodeFunctionData({ abi: OWNABLE_ABI, functionName: 'setFeeRecipient', args: [ECONOMY.feeRouter] }),
+      }],
+      ready: async () => (await read(cfg.escrow, 'owner')) === ADMIN_SAFE,
+      done: async () => getAddress(await pub.readContract({ address: cfg.escrow, abi: OWNABLE_ABI, functionName: 'feeRecipient' })) === ECONOMY.feeRouter,
+      waiting: 'The Safe does not own the Escrow.',
+    },
   ];
 }
 
@@ -164,7 +178,7 @@ export function Admin() {
           <dt>Required</dt>
           <dd>{safe ? `${safe.threshold} of ${safe.owners.length}` : '…'}</dd>
           <dt>Fee recipient</dt>
-          <dd>{safe ? <>{safe.feeRecipient === ADMIN_SAFE ? 'This Safe' : <Addr a={safe.feeRecipient} />}</> : '…'}</dd>
+          <dd>{safe ? <>{safe.feeRecipient === ADMIN_SAFE ? 'This Safe' : safe.feeRecipient === ECONOMY.feeRouter ? 'FeeRouter' : <Addr a={safe.feeRecipient} />}</> : '…'}</dd>
           <dt>Guardian</dt>
           <dd>{safe ? <Addr a={safe.guardian} /> : '…'}</dd>
         </dl>
