@@ -51,6 +51,8 @@ services:
     restart: unless-stopped
     networks: [proofyr]
     ports: ["80:80", "443:443", "443:443/udp"]
+    # BBR keeps downloads fast on long, lossy routes (the server is in the US, many visitors are not)
+    sysctls: { net.ipv4.tcp_congestion_control: bbr }
     environment:
       SITE_DOMAIN: ${SITE_DOMAIN:?SITE_DOMAIN missing}
       LEGACY_DOMAIN: ${LEGACY_DOMAIN:-srv2265639.hstgr.cloud}
