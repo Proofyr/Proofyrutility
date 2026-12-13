@@ -20,12 +20,12 @@ The guardian can revoke an arbiter at any moment, with immediate effect. Revokin
 
 | | 0.2.0 | 0.3.0 |
 |---|---|---|
-| Status | Registered, active from **14 Dec 2026, 17:31 UTC** | Running and attested; waiting for the Safe to propose it |
+| Status | Registered, active from **14 Dec 2026, 17:31 UTC** | Registered, active from **15 Dec 2026, 19:22 UTC** |
 | Signer | `0x120023144132088173FE159029D0e6E8a48bb77c` | `0x5DF6A996E4828E40b4615f7D6D11668e2A0c467c` |
 | Compose hash | `0x043467973290d913aced15075a973152eefdfaddfe3793a3629cb2b4eacf889b` | `0xdf03100d747c5f32dd95c692af9c66a6699063c5b7a33f6268abf1c4edd61f4d` |
 | Attestation | [6691331e…-8080.dstack-pha1-prod5](https://6691331e3829c19aefd073b2207a9c1585baf283-8080.dstack-pha1-prod5.phala.network/info) | [5998abf5…-8080.dstack-pha1-prod9](https://5998abf5989b9c32d7b6665879cc46cbbbb81a8e-8080.dstack-pha1-prod9.phala.network/info) |
 | Compose file | `apps/arbiter/deploy/docker-compose.phala-3.yml` | `apps/arbiter/deploy/docker-compose.phala-4.yml` |
-| Active from | 14 Dec 2026, 17:31 UTC | 48 hours after the Safe proposes it |
+| Active from | 14 Dec 2026, 17:31 UTC | 15 Dec 2026, 19:22 UTC |
 | Sandboxes | Node.js (paused on this site), Foundry | Foundry only |
 
 The site talks to **one arbiter at a time**. Hidden tests are sealed to one arbiter's key, so a bounty stays with the arbiter it was posted under. The site moves to 0.3.0 only once 0.3.0 is active and no bounty is still open on 0.2.0. We recommend waiting for 0.3.0 before posting a bounty.
