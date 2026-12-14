@@ -6,5 +6,5 @@
   "description": "Local Proofyr stack for tests and staging: anvil + contracts + dev arbiter + API",
   "exports": { ".": "./src/index.ts", "./deploy": "./src/deploy.ts" },
   "scripts": { "typecheck": "tsc --noEmit -p ." },
-  "dependencies": { "@proofyr/core": "0.2.2", "viem": "^2.58.13" }
+  "dependencies": { "@proofyr/core": "0.2.3", "viem": "^2.58.13" }
 }
