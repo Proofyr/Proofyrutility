@@ -114,7 +114,9 @@ export class PosterClient {
     if (!o.walletClient.account) throw new Error('walletClient needs an account');
     if (o.trustDevArbiter && o.chainId !== 31337) throw new Error('trustDevArbiter is only allowed on a local devnet (chain 31337)');
     this.o = { ...o, apiUrl: o.apiUrl.replace(/\/+$/, '') };
-    this.f = o.fetchImpl ?? fetch;
+    const f = o.fetchImpl ?? fetch;
+    // Called as a plain function: a browser rejects fetch invoked as a method of another object.
+    this.f = (input, init) => f(input, init);
     this.w = o.walletClient;
     this.address = getAddress(o.walletClient.account.address);
     this.chainId = o.chainId;

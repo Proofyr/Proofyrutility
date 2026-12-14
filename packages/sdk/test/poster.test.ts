@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { openJson, sealJson, sealKeyPairFromSeed, hiddenTestsContext, type FileMap } from '@proofyr/core';
 import { startDevnet, createAgentWallet, DEV_KEYS, devAddr, ERC20_ABI, type Devnet } from '@proofyr/devnet';
 import { PosterClient, PostRefusedError, ProofyrClient, type TaskDraft } from '../src/index.ts';
+import { browserFetch } from './browser-fetch.ts';
 
 const IMAGE = `node@sha256:${'0'.repeat(64)}`;
 const ALLOWANCE_ABI = parseAbi(['function allowance(address,address) view returns (uint256)']);
@@ -21,7 +22,7 @@ let stateDir: string;
 
 function poster(key: Hex, extra: Partial<ConstructorParameters<typeof PosterClient>[0]> = {}): PosterClient {
   const walletClient = createWalletClient({ account: privateKeyToAccount(key), chain: foundry, transport: http(d.rpc) });
-  return new PosterClient({ apiUrl: d.apiUrl, chainId: foundry.id, walletClient, publicClient: d.c.pub as never, trustDevArbiter: true, ...extra });
+  return new PosterClient({ apiUrl: d.apiUrl, chainId: foundry.id, walletClient, publicClient: d.c.pub as never, trustDevArbiter: true, fetchImpl: browserFetch, ...extra });
 }
 
 function draft(over: Partial<TaskDraft> = {}): TaskDraft {
@@ -81,7 +82,7 @@ test('post -> a worker wins through the SDK -> funds land in its GuardWallet', a
     ownerKey: DEV_KEYS.agentOwner, agent: devAddr('agentKey'), validForSec: 7 * 86_400, guardian: devAddr('agentOwner'),
     escrow: d.addrs.escrow, token: d.usdc, perTx: 1_000_000n, daily: 5_000_000n,
   });
-  const worker = new ProofyrClient({ apiUrl: d.apiUrl, rpcUrl: d.rpc, chainId: foundry.id, chain: foundry, sessionKey: DEV_KEYS.agentKey, wallet, stateDir, trustDevArbiter: true });
+  const worker = new ProofyrClient({ apiUrl: d.apiUrl, rpcUrl: d.rpc, chainId: foundry.id, chain: foundry, sessionKey: DEV_KEYS.agentKey, wallet, stateDir, trustDevArbiter: true, fetchImpl: browserFetch });
   const sub = await worker.submitSolution(r.taskId, { v: 1, files: { 'src/add.js': Buffer.from('module.exports=(a,b)=>a+b;\n').toString('base64') } });
   assert.equal(sub.revealed, true);
   await d.engine.processQueue();

@@ -11,6 +11,7 @@ import {
 } from '@proofyr/core';
 import { startDevnet, DEV_KEYS, devAddr, ERC20_ABI, type Devnet } from '@proofyr/devnet';
 import { CuratorClient, FreeBountyClient, PostRefusedError, type TaskDraft } from '../src/index.ts';
+import { browserFetch } from './browser-fetch.ts';
 
 const IMAGE = `node@sha256:${'0'.repeat(64)}`;
 const LOCK = 50_000n * 10n ** 18n;
@@ -20,7 +21,7 @@ const ESCROW_READ = parseAbi(['function getTask(uint256) view returns ((address 
 let d: Devnet;
 
 const wallet = (key: Hex) => createWalletClient({ account: privateKeyToAccount(key), chain: foundry, transport: http(d.rpc) });
-const opts = (key: Hex) => ({ apiUrl: d.apiUrl, chainId: foundry.id, walletClient: wallet(key), publicClient: d.c.pub as never, trustDevArbiter: true });
+const opts = (key: Hex) => ({ apiUrl: d.apiUrl, chainId: foundry.id, walletClient: wallet(key), publicClient: d.c.pub as never, trustDevArbiter: true, fetchImpl: browserFetch });
 const holder = () => new FreeBountyClient(opts(DEV_KEYS.poster));
 const curator = () => new CuratorClient(opts(DEV_KEYS.curator));
 

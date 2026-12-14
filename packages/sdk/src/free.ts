@@ -141,7 +141,9 @@ abstract class FreeBase {
     this.w = o.walletClient;
     this.address = this.poster.address;
     this.chainId = o.chainId;
-    this.f = o.fetchImpl ?? fetch;
+    const f = o.fetchImpl ?? fetch;
+    // Called as a plain function: a browser rejects fetch invoked as a method of another object.
+    this.f = (input, init) => f(input, init);
   }
 
   get pub(): PublicClient {

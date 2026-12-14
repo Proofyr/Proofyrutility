@@ -135,7 +135,9 @@ export class ProofyrClient {
     if (o.trustDevArbiter && o.chainId !== 31337) throw new Error('trustDevArbiter is only allowed on a local devnet (chain 31337)');
     if (o.chain && o.chain.id !== o.chainId) throw new Error(`chain.id ${o.chain.id} != chainId ${o.chainId}`);
     this.o = { ...o, apiUrl: o.apiUrl.replace(/\/+$/, '') };
-    this.f = o.fetchImpl ?? fetch;
+    const f = o.fetchImpl ?? fetch;
+    // Called as a plain function: a browser rejects fetch invoked as a method of another object.
+    this.f = (input, init) => f(input, init);
     this.log = o.log ?? (() => {});
     this.account = privateKeyToAccount(o.sessionKey);
     this.agent = this.account.address;
